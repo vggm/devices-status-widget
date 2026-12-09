@@ -39,7 +39,8 @@ jobs:
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/devices-status-widget.exe dist/
           $hash = (Get-FileHash dist/devices-status-widget.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  devices-status-widget.exe" | Set-Content dist/devices-status-widget.exe.sha256 -Encoding ascii
+          # LF line ending so `sha256sum -c` also works on Linux
+          [IO.File]::WriteAllText("$PWD/dist/devices-status-widget.exe.sha256", "$hash  devices-status-widget.exe`n")
           $ver = "${{ github.ref_name }}".TrimStart('v')
           $lines = Get-Content CHANGELOG.md
           $start = ($lines | Select-String -Pattern "^## \[$([regex]::Escape($ver))\]").LineNumber
