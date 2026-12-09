@@ -2,9 +2,11 @@ name: Release
 
 # Push a tag vX.Y.Z on main → build the Windows executable and publish a GitHub release whose
 # notes are the matching "## [X.Y.Z]" section of CHANGELOG.md.
+# It can also be started by hand on an existing tag: gh workflow run release.yml --ref vX.Y.Z
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,6 +15,11 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
+      - name: Require a tag
+        if: github.ref_type != 'tag'
+        shell: pwsh
+        run: throw "Run this workflow on a tag (vX.Y.Z), not on a branch"
+
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
