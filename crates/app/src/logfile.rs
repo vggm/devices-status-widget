@@ -1,5 +1,5 @@
-//! Registro en `%LOCALAPPDATA%\BateriaBarra\bateria.log` con rotación (300 kB, 1 copia).
-//! Formato de línea como `%(asctime)s %(threadName)s %(message)s` de Python.
+//! Log file at `%LOCALAPPDATA%\DevicesStatusWidget\widget.log` with rotation (300 kB, 1 backup).
+//! Line format like Python's `%(asctime)s %(threadName)s %(message)s`.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 
 pub const MAX_BYTES: u64 = 300_000;
 
-/// Fecha y hora local descompuestas.
+/// Broken-down local date and time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
     pub year: i32,
@@ -20,7 +20,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    /// Como `asctime` de Python: `2026-12-08 12:34:56,789`.
+    /// Like Python's `asctime`: `2026-12-08 12:34:56,789`.
     pub fn asctime(&self) -> String {
         format!(
             "{:04}-{:02}-{:02} {:02}:{:02}:{:02},{:03}",
@@ -28,12 +28,12 @@ impl Stamp {
         )
     }
 
-    /// Descompone segundos Unix (UTC) en fecha civil.
+    /// Breaks Unix seconds (UTC) into a civil date.
     #[cfg(any(test, not(windows)))]
     pub fn from_unix_utc(secs: i64, millis: u32) -> Stamp {
         let days = secs.div_euclid(86_400);
         let rem = secs.rem_euclid(86_400);
-        // Algoritmo de Howard Hinnant (civil_from_days).
+        // Howard Hinnant's algorithm (civil_from_days).
         let z = days + 719_468;
         let era = z.div_euclid(146_097);
         let doe = z.rem_euclid(146_097);
@@ -57,7 +57,7 @@ impl Stamp {
     #[cfg(windows)]
     pub fn now() -> Stamp {
         use windows::Win32::System::SystemInformation::GetLocalTime;
-        // SAFETY: GetLocalTime solo devuelve una estructura por valor.
+        // SAFETY: GetLocalTime just returns a struct by value.
         let t = unsafe { GetLocalTime() };
         Stamp {
             year: i32::from(t.wYear),
@@ -79,12 +79,12 @@ impl Stamp {
     }
 }
 
-/// Una línea del registro, con salto de línea final.
+/// One log line, with a trailing newline.
 pub fn format_line(stamp: &Stamp, thread: &str, msg: &str) -> String {
     format!("{} {} {}\n", stamp.asctime(), thread, msg)
 }
 
-/// Fichero de registro con rotación (como `RotatingFileHandler(maxBytes, backupCount=1)`).
+/// Rotating log file (like `RotatingFileHandler(maxBytes, backupCount=1)`).
 pub struct RotatingLog {
     path: PathBuf,
     max_bytes: u64,
@@ -123,10 +123,10 @@ impl RotatingLog {
     }
 
     fn rollover(&mut self) -> io::Result<()> {
-        self.file = None; // cierra
+        self.file = None; // close
         let bak = self.backup_path();
         let _ = fs::remove_file(&bak);
-        // Si no se puede renombrar (fichero abierto por otro), se vacía el actual.
+        // If it cannot be renamed (file open elsewhere), the current one is truncated.
         let renamed = fs::rename(&self.path, &bak).is_ok();
         self.reopen(!renamed)
     }
@@ -146,22 +146,22 @@ impl RotatingLog {
     }
 }
 
-/// `%LOCALAPPDATA%\BateriaBarra\bateria.log`
+/// `%LOCALAPPDATA%\DevicesStatusWidget\widget.log`
 pub fn default_path() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("BateriaBarra").join("bateria.log")
+    base.join("DevicesStatusWidget").join("widget.log")
 }
 
 static LOGGER: OnceLock<Mutex<RotatingLog>> = OnceLock::new();
 
-/// Activa el registro global. Si no se puede abrir el fichero la app sigue sin registro.
+/// Enables the global log. If the file cannot be opened the app keeps running without logging.
 pub fn init(path: &Path) -> io::Result<()> {
     let log = RotatingLog::open(path, MAX_BYTES)?;
     let _ = LOGGER.set(Mutex::new(log));
     Ok(())
 }
 
-/// Escribe una línea (no hace nada si el registro no está activo).
+/// Writes a line (does nothing if logging is not active).
 pub fn write(msg: &str) {
     let Some(m) = LOGGER.get() else { return };
     let thread = std::thread::current();
@@ -179,20 +179,20 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("bb_app_{}_{}", name, std::process::id()));
+        let d = std::env::temp_dir().join(format!("dsw_app_{}_{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&d);
-        d.join("bateria.log")
+        d.join("widget.log")
     }
 
     #[test]
-    fn asctime_como_python() {
+    fn asctime_like_python() {
         let s = Stamp { year: 2026, month: 12, day: 8, hour: 9, minute: 5, second: 7, millis: 42 };
         assert_eq!(s.asctime(), "2026-12-08 09:05:07,042");
-        assert_eq!(format_line(&s, "lento", "hola"), "2026-12-08 09:05:07,042 lento hola\n");
+        assert_eq!(format_line(&s, "slow", "hello"), "2026-12-08 09:05:07,042 slow hello\n");
     }
 
     #[test]
-    fn unix_a_civil() {
+    fn unix_to_civil() {
         let s = Stamp::from_unix_utc(0, 0);
         assert_eq!((s.year, s.month, s.day, s.hour), (1970, 1, 1, 0));
         // 2024-02-29 12:34:56 UTC
@@ -201,23 +201,23 @@ mod tests {
     }
 
     #[test]
-    fn rota_con_una_copia() {
-        let p = tmp("rota");
+    fn rotates_with_one_backup() {
+        let p = tmp("rotate");
         let mut log = RotatingLog::open(&p, 100).unwrap();
         for i in 0..20 {
-            log.write_line(&format!("linea numero {i:02}\n")).unwrap();
+            log.write_line(&format!("line number {i:02}\n")).unwrap();
         }
         let bak = log.backup_path();
         assert!(bak.exists());
         assert!(fs::metadata(&p).unwrap().len() < 100);
         assert!(fs::metadata(&bak).unwrap().len() < 100);
-        assert!(!p.with_file_name("bateria.log.2").exists());
-        assert!(fs::read_to_string(&p).unwrap().contains("linea numero 19"));
+        assert!(!p.with_file_name("widget.log.2").exists());
+        assert!(fs::read_to_string(&p).unwrap().contains("line number 19"));
         let _ = fs::remove_dir_all(p.parent().unwrap());
     }
 
     #[test]
-    fn reabre_en_modo_append() {
+    fn reopens_in_append_mode() {
         let p = tmp("append");
         RotatingLog::open(&p, MAX_BYTES).unwrap().write_line("a\n").unwrap();
         RotatingLog::open(&p, MAX_BYTES).unwrap().write_line("b\n").unwrap();

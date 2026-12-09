@@ -13,4 +13,5 @@ windows = { workspace = true, features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",
     "Win32_System_Registry",
+    "Win32_Globalization",
 ] }

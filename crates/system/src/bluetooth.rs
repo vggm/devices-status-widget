@@ -1,18 +1,18 @@
-//! Lector de batería de dispositivos Bluetooth vía SetupAPI (solo lectura).
+//! Battery reader for Bluetooth devices via SetupAPI (read-only).
 //!
-//! Windows publica la batería de los dispositivos Bluetooth emparejados en la propiedad
-//! `{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2` (byte) del nodo del dispositivo, y conserva el
-//! último valor aunque el dispositivo esté apagado. La conexión actual la refleja
-//! `{83DA6326-97A6-4088-9453-A1923F573B29}, 15`; el nodo con la batería no siempre lleva ese flag,
-//! así que se considera conectado el dispositivo si algún nodo de su mismo ContainerId lo tiene.
-//! Un valor de batería de un dispositivo desconectado NUNCA se devuelve (percent = None).
+//! Windows publishes the battery of paired Bluetooth devices in the property
+//! `{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2` (byte) of the device node, and keeps the last
+//! value even when the device is switched off. The current connection state is reflected by
+//! `{83DA6326-97A6-4088-9453-A1923F573B29}, 15`; the node holding the battery does not always
+//! carry that flag, so a device counts as connected if any node with the same ContainerId has it.
+//! A battery value of a disconnected device is NEVER returned (percent = None).
 use dsw_core::{Kind, Reading};
 use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;
 
 const SUFFIXES: [&str; 3] = ["hands-free ag", "avrcp transport", "m"];
 
-/// Quita repetidamente los sufijos conocidos (comparación sin distinguir mayúsculas).
+/// Repeatedly strips the known suffixes (case-insensitive comparison).
 fn strip_suffixes(s: &str) -> String {
     let mut s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     loop {
@@ -21,7 +21,7 @@ fn strip_suffixes(s: &str) -> String {
         for suf in SUFFIXES {
             let tail = format!(" {suf}");
             if lower.ends_with(&tail) {
-                // Los sufijos son ASCII: la longitud en bytes coincide en el original.
+                // The suffixes are ASCII: the byte length matches in the original.
                 let keep = s.len() - tail.len();
                 s = s[..keep].trim_end().to_string();
                 changed = true;
@@ -34,12 +34,12 @@ fn strip_suffixes(s: &str) -> String {
     }
 }
 
-/// Minúsculas, sin sufijos 'Hands-Free AG', 'Avrcp Transport' ni ' M' final.
+/// Lowercase, without the 'Hands-Free AG', 'Avrcp Transport' or trailing ' M' suffixes.
 pub fn normalize_name(name: &str) -> String {
     strip_suffixes(name).to_lowercase()
 }
 
-/// Nombre para mostrar: quita los mismos sufijos que `normalize_name` (conserva mayúsculas).
+/// Display name: strips the same suffixes as `normalize_name` (keeps the original case).
 pub fn display_name(name: &str) -> String {
     strip_suffixes(name)
 }
@@ -48,7 +48,7 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Equivalente a `\bg(502|305|703|903)\b`.
+/// Equivalent to `\bg(502|305|703|903)\b`.
 fn has_g_model(n: &str) -> bool {
     for model in ["g502", "g305", "g703", "g903"] {
         for (i, _) in n.match_indices(model) {
@@ -65,6 +65,7 @@ fn has_g_model(n: &str) -> bool {
 pub fn kind_for(name: &str) -> Kind {
     let n = name.to_lowercase();
     let any = |words: &[&str]| words.iter().any(|w| n.contains(w));
+    // Spanish keywords (ratón, cascos, mando) are intentional: Windows names can be localized.
     if any(&["mx master", "mx anywhere", "mx vertical", "mouse", "ratón", "raton", "superlight"])
         || has_g_model(&n)
     {
@@ -83,8 +84,8 @@ fn rank(r: &Reading) -> (bool, i32) {
     (r.connected, r.percent.map_or(-1, i32::from))
 }
 
-/// Una lectura por `id`: prioriza conectado; entre iguales, el mayor percent.
-/// Conserva el orden de primera aparición de cada id.
+/// One reading per `id`: prefers connected; among equals, the highest percent.
+/// Keeps the order in which each id first appeared.
 pub fn dedupe(readings: Vec<Reading>) -> Vec<Reading> {
     let mut order: Vec<String> = Vec::new();
     let mut best: HashMap<String, Reading> = HashMap::new();
@@ -103,10 +104,10 @@ pub fn dedupe(readings: Vec<Reading>) -> Vec<Reading> {
     order.into_iter().filter_map(|id| best.remove(&id)).collect()
 }
 
-/// Un nodo con batería: (nombre, batería 0-100, ContainerId, flag de conexión propio).
+/// A node with a battery: (name, battery 0-100, ContainerId, its own connection flag).
 pub type BatteryNode = (String, u8, Option<String>, bool);
 
-/// Aplica la regla de conexión por ContainerId: (nombre, batería, conectado).
+/// Applies the connection rule by ContainerId: (name, battery, connected).
 pub fn resolve_connected(
     nodes: Vec<BatteryNode>,
     connected_containers: &HashSet<String>,
@@ -120,7 +121,7 @@ pub fn resolve_connected(
         .collect()
 }
 
-/// Convierte las tuplas (nombre, batería, conectado) en lecturas deduplicadas.
+/// Converts the (name, battery, connected) tuples into deduplicated readings.
 pub fn readings_from_raw(raw: Vec<(String, u8, bool)>, now: SystemTime) -> Vec<Reading> {
     let out = raw
         .into_iter()
@@ -131,7 +132,7 @@ pub fn readings_from_raw(raw: Vec<(String, u8, bool)>, now: SystemTime) -> Vec<R
                 id: normalize_name(&name),
                 name: shown,
                 kind: kind_for(&name),
-                percent: if connected { Some(battery.min(100)) } else { None }, // nunca un valor viejo
+                percent: if connected { Some(battery.min(100)) } else { None }, // never a stale value
                 charging: false,
                 connected,
                 read_at: now,
@@ -141,7 +142,7 @@ pub fn readings_from_raw(raw: Vec<(String, u8, bool)>, now: SystemTime) -> Vec<R
     dedupe(out)
 }
 
-/// Lee los dispositivos Bluetooth con batería. Si Windows falla devuelve una lista vacía.
+/// Reads the Bluetooth devices that report a battery. If Windows fails, returns an empty list.
 #[cfg(windows)]
 pub fn read_bt_devices() -> Vec<Reading> {
     readings_from_raw(win::enumerate_raw(), SystemTime::now())
@@ -176,11 +177,11 @@ mod win {
         Text(String),
     }
 
-    /// Valor de una propiedad (entero o texto); None si falta o es de otro tipo.
+    /// Value of a property (integer or text); None if missing or of another type.
     fn get_prop(set: HDEVINFO, info: &SP_DEVINFO_DATA, prop: &DEVPROPKEY) -> Option<Prop> {
         let mut ptype = DEVPROPTYPE(0);
         let mut size = 0u32;
-        // Primera llamada: solo averigua el tamaño (falla con "buffer insuficiente").
+        // First call: only finds out the size (fails with "insufficient buffer").
         let _ = unsafe {
             SetupDiGetDevicePropertyW(set, info, prop, &mut ptype, None, Some(&mut size), 0)
         };
@@ -225,7 +226,7 @@ mod win {
         }
     }
 
-    /// (nombre, batería 0-100, conectado) de cada nodo presente con batería.
+    /// (name, battery 0-100, connected) of every present node that has a battery.
     pub fn enumerate_raw() -> Vec<(String, u8, bool)> {
         let set = match unsafe {
             SetupDiGetClassDevsW(None, None, None, DIGCF_PRESENT | DIGCF_ALLCLASSES)
@@ -344,7 +345,7 @@ mod tests {
         assert_eq!(kind_for("MX Master 3S M"), Kind::Mouse);
         assert_eq!(kind_for("OPPO Enco Buds2 Pro"), Kind::Headset);
         assert_eq!(kind_for("Xbox Wireless Controller"), Kind::Gamepad);
-        assert_eq!(kind_for("Algo raro"), Kind::Other);
+        assert_eq!(kind_for("Something odd"), Kind::Other);
     }
 
     #[test]
@@ -398,6 +399,6 @@ mod tests {
                 d.id, d.name, d.percent, d.connected, d.kind
             );
         }
-        println!("{} dispositivo(s)", v.len());
+        println!("{} device(s)", v.len());
     }
 }

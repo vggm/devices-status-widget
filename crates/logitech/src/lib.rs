@@ -1,12 +1,12 @@
-//! Lector de batería de dispositivos Logitech tras un receptor Bolt (C547) o Unifying (C52B).
+//! Battery reader for Logitech devices behind a Bolt (C547) or Unifying (C52B) receiver.
 //!
-//! Windows no expone la batería de estos dispositivos (no son Bluetooth), así que se
-//! consulta por HID++ 2.0 en la colección vendor usage_page 0xFF00 / usage 0x0002
-//! (informes largos 0x11, 20 bytes). Verificado en el equipo: el MX Master 3S
-//! responde en el índice de dispositivo 3 y los huecos vacíos no responden nada.
+//! Windows does not expose the battery of these devices (they are not Bluetooth), so it
+//! is queried over HID++ 2.0 on the vendor collection usage_page 0xFF00 / usage 0x0002
+//! (long reports 0x11, 20 bytes). Verified on the real machine: the MX Master 3S
+//! answers at device index 3 and empty slots answer nothing.
 //!
-//! SOLO LECTURA: ROOT getFeature, estado de batería y getters de DEVICE_NAME.
-//! Nunca se envía ninguna función set/write (DPI, canal, ajustes, emparejado).
+//! READ ONLY: ROOT getFeature, battery status and DEVICE_NAME getters.
+//! No set/write function is ever sent (DPI, channel, settings, pairing).
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,7 +21,7 @@ pub const VID: u16 = 0x046D;
 pub const RECEIVER_PIDS: [u16; 2] = [0xC547, 0xC52B];
 pub const USAGE_PAGE: u16 = 0xFF00;
 pub const USAGE_LONG: u16 = 0x0002;
-/// Por esta colección llegan los errores HID++ (0x10 .. 0x8F).
+/// HID++ errors arrive on this collection (0x10 .. 0x8F).
 pub const USAGE_SHORT: u16 = 0x0001;
 
 pub const FEAT_DEVICE_NAME: u16 = 0x0005;
@@ -33,26 +33,26 @@ pub const REPORT_LONG: u8 = 0x11;
 pub const REPORT_SHORT: u8 = 0x10;
 pub const LONG_LEN: usize = 20;
 
-/// Medido en el equipo: el G502 en reposo tarda 1,0-1,6 s en contestar al ping. Los huecos
-/// vacíos contestan al instante con error 0x08 por la colección corta, así que esta espera
-/// solo la pagan los dispositivos que callan.
+/// Measured on the real machine: an idle G502 takes 1.0-1.6 s to answer the ping. Empty
+/// slots answer instantly with error 0x08 on the short collection, so only devices that
+/// stay silent pay this wait.
 pub const PING_WINDOW: Duration = Duration::from_millis(2500);
-/// Espera por consulta posterior (el dispositivo ya está despierto).
+/// Wait per follow-up query (the device is already awake).
 pub const STEP_WINDOW: Duration = Duration::from_millis(500);
-/// Presupuesto total (lectura en segundo plano cada 60 s).
+/// Total budget (background read every 60 s).
 pub const TOTAL_BUDGET: Duration = Duration::from_secs(4);
-/// Reposo != apagado: si un dispositivo conocido no contesta y el receptor NO da error,
-/// se mantiene su última lectura (con su hora) durante este tiempo.
+/// Idle != off: if a known device does not answer and the receiver gives NO error,
+/// its last reading (with its timestamp) is kept for this long.
 pub const SLEEP_GRACE: Duration = Duration::from_secs(600);
 
-/// Errores HID++ del ping: 0x08 dispositivo desconocido = hueco vacío (o el dispositivo se
-/// ha movido a otro índice); 0x04 conexión fallida y 0x09 error de recurso = emparejado pero
-/// el receptor no lo alcanza (apagado / fuera de alcance). Otros (p. ej. 0x07 ocupado) no
-/// dicen nada del dispositivo.
+/// HID++ ping errors: 0x08 unknown device = empty slot (or the device moved to another
+/// index); 0x04 connection failed and 0x09 resource error = paired but the receiver cannot
+/// reach it (powered off / out of range). Others (e.g. 0x07 busy) say nothing about the
+/// device.
 pub const ERR_UNREACHABLE: [u8; 2] = [0x04, 0x09];
 pub const ERR_EMPTY: u8 = 0x08;
 
-/// Tiempos de una consulta (por defecto, las constantes de arriba).
+/// Timings of a query (by default, the constants above).
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
     pub ping_window: Duration,
@@ -72,13 +72,13 @@ impl Default for Params {
     }
 }
 
-/// Reloj inyectable: tiempo monotónico (para plazos) y hora de pared (para `read_at`).
+/// Injectable clock: monotonic time (for deadlines) and wall-clock time (for `read_at`).
 pub trait Clock: Send + Sync {
     fn monotonic(&self) -> Duration;
     fn now(&self) -> SystemTime;
 }
 
-/// Reloj real.
+/// Real clock.
 pub struct SystemClock;
 
 impl Clock for SystemClock {
@@ -91,17 +91,17 @@ impl Clock for SystemClock {
     }
 }
 
-/// Memoria por sesión (sustituye a `_KNOWN`, `_SLOT_ID` y `_LAST_OK`).
+/// Per-session memory (replaces `_KNOWN`, `_SLOT_ID` and `_LAST_OK`).
 #[derive(Default, Debug)]
 pub struct LogitechState {
-    /// Dispositivos que ya han contestado, en orden de aparición: (id, nombre, tipo).
+    /// Devices that have already answered, in order of appearance: (id, name, kind).
     known: Vec<(String, String, Kind)>,
-    /// (pid, índice) -> id, para reconocer un hueco que calla.
+    /// (pid, index) -> id, to recognise a slot that goes silent.
     slot_id: HashMap<(u16, u8), String>,
-    /// Última lectura buena de cada dispositivo.
+    /// Last good reading of each device.
     last_ok: HashMap<String, Reading>,
-    /// (pid, índice de dispositivo) -> (índice de la feature de batería, feature 0x1004 o 0x1000),
-    /// anotado cuando una consulta la descubre. Sirve para reconocer sus eventos espontáneos.
+    /// (pid, device index) -> (battery feature index, feature 0x1004 or 0x1000),
+    /// recorded when a query discovers it. Used to recognise its spontaneous events.
     battery_feat: HashMap<(u16, u8), (u8, u16)>,
 }
 
@@ -120,10 +120,10 @@ impl LogitechState {
         }
     }
 
-    /// Aplica un informe espontáneo (evento) del receptor `pid`. Devuelve la lectura
-    /// actualizada solo si es un informe largo de un dispositivo conocido, de su feature de
-    /// batería y con función 0 / sw_id 0 (las respuestas a nuestras peticiones llevan sw_id
-    /// distinto de 0). Actualiza la caché de última lectura buena. Cualquier otra cosa -> `None`.
+    /// Applies a spontaneous report (event) from receiver `pid`. Returns the updated reading
+    /// only if it is a long report from a known device, for its battery feature and with
+    /// function 0 / sw_id 0 (the answers to our requests carry a sw_id other than 0).
+    /// Updates the last-good-reading cache. Anything else -> `None`.
     pub fn apply_event(&mut self, pid: u16, report: &[u8], now: SystemTime) -> Option<Reading> {
         if report.len() != LONG_LEN || report[0] != REPORT_LONG || report[3] != 0x00 {
             return None;
@@ -154,9 +154,9 @@ impl LogitechState {
     }
 }
 
-// --------------------------------------------------------------------- helpers puros
-/// Informe largo HID++ de 20 bytes: 0x11, dev, feature, (función<<4)|sw_id, params.
-/// Los params que no caben (más de 16 bytes) se recortan.
+// --------------------------------------------------------------------- pure helpers
+/// HID++ 20-byte long report: 0x11, dev, feature, (function<<4)|sw_id, params.
+/// Params that do not fit (more than 16 bytes) are truncated.
 pub fn build_request_sw(
     dev_index: u8,
     feature_index: u8,
@@ -191,11 +191,11 @@ fn params_of(resp: &[u8], minimum: usize) -> Option<&[u8]> {
     (p.len() >= minimum).then_some(p)
 }
 
-/// Feature 0x1004 get_status (función 1) -> (porcentaje, cargando).
+/// Feature 0x1004 get_status (function 1) -> (percent, charging).
 ///
-/// params[0]=% de carga, [1]=flags de nivel, [2]=estado (0 descarga, 1 carga,
-/// 2 carga lenta, 3 completa, 4 error). Estado 3 (completa) devuelve el % dado
-/// con cargando=false. Si el % es 0 pero hay flags de nivel, se aproxima por flags.
+/// params[0]=charge %, [1]=level flags, [2]=status (0 discharging, 1 charging,
+/// 2 slow charging, 3 full, 4 error). Status 3 (full) returns the given %
+/// with charging=false. If the % is 0 but there are level flags, it is approximated from the flags.
 pub fn parse_unified_battery(resp: &[u8]) -> Option<(u8, bool)> {
     let p = params_of(resp, 3)?;
     let (mut soc, flags, status) = (p[0], p[1], p[2]);
@@ -218,9 +218,9 @@ pub fn parse_unified_battery(resp: &[u8]) -> Option<(u8, bool)> {
     Some((soc, status == 1 || status == 2))
 }
 
-/// Feature 0x1000 getBatteryLevelStatus (función 0) -> (porcentaje, cargando).
+/// Feature 0x1000 getBatteryLevelStatus (function 0) -> (percent, charging).
 ///
-/// params[0]=nivel %, [2]=estado (0 descarga, 1/2 carga, 3 completa, 4 carga lenta).
+/// params[0]=level %, [2]=status (0 discharging, 1/2 charging, 3 full, 4 slow charging).
 pub fn parse_battery_status(resp: &[u8]) -> Option<(u8, bool)> {
     let p = params_of(resp, 3)?;
     let (level, status) = (p[0], p[2]);
@@ -268,7 +268,7 @@ pub fn slug(name: &str) -> String {
     out
 }
 
-// -------------------------------------------------------------------- transporte
+// -------------------------------------------------------------------- transport
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Class {
     Ok,
@@ -277,7 +277,7 @@ enum Class {
 
 type Answer = Option<(Class, Vec<u8>)>;
 
-/// "ok", "err" o None si el informe no corresponde a la petición.
+/// "ok", "err" or None if the report does not belong to the request.
 fn match_resp(req: &[u8], resp: &[u8]) -> Option<Class> {
     if resp.len() < 5 || !matches!(resp[0], REPORT_SHORT | REPORT_LONG) || resp[1] != req[1] {
         return None;
@@ -291,7 +291,7 @@ fn match_resp(req: &[u8], resp: &[u8]) -> Option<Class> {
     None
 }
 
-/// Colección larga (peticiones y respuestas) + corta opcional (errores del receptor).
+/// Long collection (requests and responses) + optional short one (receiver errors).
 struct Link {
     long: Box<dyn HidDevice>,
     short: Option<Box<dyn HidDevice>>,
@@ -302,8 +302,9 @@ impl Link {
         self.long.write(data)
     }
 
-    /// Lee de la larga y, si no llega nada, de la corta (10 ms como máximo cada una cuando
-    /// hay colección corta). Un error de la larga se propaga; uno de la corta se ignora.
+    /// Reads from the long one and, if nothing arrives, from the short one (10 ms at most each
+    /// when there is a short collection). An error from the long one is propagated; one from
+    /// the short one is ignored.
     fn read(&mut self, ms: i32) -> std::io::Result<Vec<u8>> {
         let mut buf = [0u8; 64];
         let first = if self.short.is_none() { ms } else { ms.min(10) };
@@ -325,9 +326,9 @@ impl Link {
 struct Ctx<'a> {
     clock: &'a dyn Clock,
     p: &'a Params,
-    /// Contador de intercambios: cada uno usa su propio sw_id (1..=15, nunca 0, que es de
-    /// las notificaciones), para que una respuesta tardía de una petición anterior no se
-    /// confunda con la actual.
+    /// Exchange counter: each one uses its own sw_id (1..=15, never 0, which belongs to
+    /// notifications), so a late answer to an earlier request is not mistaken for the
+    /// current one.
     seq: Cell<u8>,
 }
 
@@ -339,7 +340,7 @@ impl Ctx<'_> {
     }
 }
 
-/// Envía todas las peticiones y recoge (estado, informe) por petición, o None.
+/// Sends all the requests and collects (class, report) per request, or None.
 fn exchange(
     ctx: &Ctx,
     link: &mut Link,
@@ -349,7 +350,7 @@ fn exchange(
 ) -> Vec<Answer> {
     let mut results: Vec<Answer> = vec![None; reqs.len()];
     if ctx.clock.monotonic() >= deadline {
-        return results; // plazo agotado: no se envía nada más
+        return results; // deadline exhausted: nothing more is sent
     }
     let sw = ctx.next_sw();
     let reqs: Vec<[u8; LONG_LEN]> = reqs
@@ -370,7 +371,7 @@ fn exchange(
         let left = end.saturating_sub(ctx.clock.monotonic());
         let ms = (left.as_millis() as i32).max(1);
         let Ok(data) = link.read(ms.min(50)) else {
-            return results; // el dispositivo se ha ido a mitad de lectura
+            return results; // the device went away mid-read
         };
         if data.is_empty() {
             continue;
@@ -394,7 +395,7 @@ fn one(ctx: &Ctx, link: &mut Link, req: [u8; LONG_LEN], deadline: Duration) -> O
     }
 }
 
-/// Índice de la feature en el dispositivo; 0 si no existe o no responde.
+/// Index of the feature on the device; 0 if it does not exist or does not answer.
 fn feature_index(ctx: &Ctx, link: &mut Link, dev: u8, feature: u16, deadline: Duration) -> u8 {
     let req = build_request(dev, 0x00, 0, &[(feature >> 8) as u8, (feature & 0xFF) as u8]);
     one(ctx, link, req, deadline).map_or(0, |r| r[4])
@@ -425,7 +426,7 @@ fn read_name(ctx: &Ctx, link: &mut Link, dev: u8, deadline: Duration) -> Option<
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// (porcentaje, cargando, índice de la feature, feature).
+/// (percent, charging, feature index, feature).
 fn battery(ctx: &Ctx, link: &mut Link, dev: u8, deadline: Duration) -> Option<(u8, bool, u8, u16)> {
     type Parser = fn(&[u8]) -> Option<(u8, bool)>;
     let steps: [(u16, u8, Parser); 2] = [
@@ -452,7 +453,7 @@ struct Receiver {
     short_path: Option<String>,
 }
 
-/// Un receptor por cada colección larga; la corta (si existe) del mismo PID acompaña.
+/// One receiver per long collection; the short one (if any) of the same PID goes with it.
 fn receivers(api: &dyn HidApi) -> Vec<Receiver> {
     let mut out = Vec::new();
     for pid in RECEIVER_PIDS {
@@ -490,7 +491,7 @@ fn query_receiver(
     let Ok(long) = api.open(&rx.long_path) else {
         return readings;
     };
-    // Sin colección corta solo se espera más.
+    // Without a short collection we simply wait longer.
     let short = rx.short_path.as_ref().and_then(|p| api.open(p).ok());
     let mut link = Link { long, short };
     let pid = rx.pid;
@@ -501,13 +502,13 @@ fn query_receiver(
         if ctx.clock.monotonic() >= deadline {
             break;
         }
-        // Sin respuesta: hueco mudo o reposo profundo (lo decide fill_known).
+        // No answer: silent slot or deep sleep (fill_known decides).
         let Some((class, resp)) = res else { continue };
         if class == Class::Err {
             let code = resp.get(5).copied().unwrap_or(0);
             let known = state.slot_id.get(&(pid, i)).cloned();
             if code == ERR_EMPTY {
-                state.slot_id.remove(&(pid, i)); // el dispositivo pudo cambiar de índice
+                state.slot_id.remove(&(pid, i)); // the device may have changed index
             } else if ERR_UNREACHABLE.contains(&code) {
                 match known {
                     Some(id) => unreachable.push(id),
@@ -531,13 +532,13 @@ fn query_receiver(
             .and_then(|id| state.known_name(id))
             .map(str::to_string);
         let name = match cached {
-            Some(n) => n, // nombre en caché: ahorra presupuesto
+            Some(n) => n, // cached name: saves budget
             None => read_name(ctx, &mut link, i, deadline).unwrap_or_default(),
         };
         if name.is_empty() {
-            name_known = false; // fallo transitorio: se reintenta en la próxima consulta
+            name_known = false; // transient failure: retried on the next query
         }
-        // Nunca se re-etiqueta como otro modelo.
+        // Never re-labelled as another model.
         let name = if name.is_empty() { format!("Logitech {pid:04X}") } else { name };
         let mut rid = slug(&name);
         if rid.is_empty() {
@@ -566,11 +567,11 @@ fn query_receiver(
     readings
 }
 
-/// Completa los dispositivos ya vistos en esta sesión que ahora no han contestado.
+/// Fills in the devices already seen in this session that did not answer now.
 ///
-/// - El receptor dijo que no lo alcanza (error) -> apagado.
-/// - Silencio sin error -> en reposo: su última lectura buena, si es reciente.
-/// - Si no -> apagado.
+/// - The receiver said it cannot reach it (error) -> off.
+/// - Silence without error -> idle: its last good reading, if recent.
+/// - Otherwise -> off.
 fn fill_known(
     ctx: &Ctx,
     state: &LogitechState,
@@ -595,13 +596,13 @@ fn fill_known(
     out
 }
 
-/// Una lectura por dispositivo Logitech que responda (más los conocidos que callan).
-/// Nunca falla.
+/// One reading per Logitech device that answers (plus the known ones that stay silent).
+/// Never fails.
 pub fn query_logitech(api: &dyn HidApi, state: &mut LogitechState) -> Vec<Reading> {
     query_logitech_with(api, state, &SystemClock, &Params::default())
 }
 
-/// Como [`query_logitech`], con reloj y tiempos explícitos (para pruebas).
+/// Like [`query_logitech`], with an explicit clock and timings (for tests).
 pub fn query_logitech_with(
     api: &dyn HidApi,
     state: &mut LogitechState,
@@ -609,8 +610,8 @@ pub fn query_logitech_with(
     params: &Params,
 ) -> Vec<Reading> {
     let ctx = Ctx { clock, p: params, seq: Cell::new(0) };
-    // Primero se enumeran los receptores (puede esperar en la puerta de SystemHid) y solo
-    // después empieza a contar el presupuesto total.
+    // Receivers are enumerated first (this may wait on SystemHid's gate) and only then
+    // does the total budget start counting.
     let rxs = receivers(api);
     let deadline = clock.monotonic().saturating_add(params.total_budget);
     let mut readings = Vec::new();
@@ -624,10 +625,10 @@ pub fn query_logitech_with(
     fill_known(&ctx, state, readings, &unreachable)
 }
 
-/// Espera tras un error de lectura o sin receptor antes de volver a enumerar.
+/// Wait after a read error or with no receiver before enumerating again.
 pub const LISTEN_RETRY: Duration = Duration::from_secs(5);
 
-/// Duerme `total` en pasos cortos, saliendo en cuanto `stop` se activa.
+/// Sleeps `total` in short steps, returning as soon as `stop` is set.
 fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
     let end = Instant::now() + total;
     while !stop.load(Ordering::SeqCst) {
@@ -639,12 +640,12 @@ fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
     }
 }
 
-/// Escucha los eventos espontáneos de batería de todos los receptores hasta que `stop` se
-/// active. SOLO ESCUCHA: abre únicamente la colección larga y nunca escribe. Cada informe pasa
-/// por [`LogitechState::apply_event`] y las lecturas resultantes se entregan a `on_reading`.
-/// Ante un error de lectura (receptor desenchufado) suelta los manejadores, espera `retry` y
-/// vuelve a enumerar. Comprueba `stop` al menos cada segundo. Los manejadores se abren con
-/// `open_untracked` para no bloquear la enumeración de los demás lectores.
+/// Listens for spontaneous battery events from all receivers until `stop` is set.
+/// LISTEN ONLY: it opens just the long collection and never writes. Each report goes
+/// through [`LogitechState::apply_event`] and the resulting readings are delivered to
+/// `on_reading`. On a read error (receiver unplugged) it drops the handles, waits `retry`
+/// and enumerates again. It checks `stop` at least once a second. The handles are opened
+/// with `open_untracked` so they do not block the other readers' enumeration.
 pub fn listen_events(
     api: &dyn HidApi,
     state: &Mutex<LogitechState>,
@@ -662,7 +663,7 @@ pub fn listen_events(
             sleep_unless_stopped(stop, retry);
             continue;
         }
-        // Reparte el segundo de comprobación de `stop` entre los receptores.
+        // Splits the one-second `stop` check interval among the receivers.
         let timeout = (1000 / links.len() as i32).clamp(50, 1000);
         let mut buf = [0u8; 64];
         'read: while !stop.load(Ordering::SeqCst) {
@@ -698,7 +699,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
-    // ---- reloj falso: las lecturas vacías "consumen" su tiempo de espera
+    // ---- fake clock: empty reads "consume" their wait time
     #[derive(Clone, Default)]
     struct FakeClock(Arc<AtomicU64>);
 
@@ -731,11 +732,11 @@ mod tests {
     enum Mode {
         Silent,
         Mouse,
-        /// Como `Mouse`, pero también contesta a DEVICE_NAME ("G502").
+        /// Like `Mouse`, but also answers DEVICE_NAME ("G502").
         NamedMouse,
-        /// Error `code` en el hueco `dev`; el resto, hueco vacío (0x08).
+        /// Error `code` on slot `dev`; the rest are empty slots (0x08).
         Err { code: u8, dev: u8 },
-        /// No contesta a las escrituras (la cola se rellena a mano).
+        /// Does not answer writes (the queue is filled by hand).
         Passive,
     }
 
@@ -794,7 +795,7 @@ mod tests {
                         let chunk = &b"G502"[n.min(4)..];
                         self.queue.push_back(resp(7, fs, chunk, 3));
                     } else if feat == 0 {
-                        // hueco vacío: el receptor real contesta al instante con error 0x08
+                        // empty slot: the real receiver answers instantly with error 0x08
                         self.queue.push_back(vec![0x10, dev, 0x8F, 0x00, fs, 0x08, 0x00]);
                     }
                 }
@@ -875,7 +876,7 @@ mod tests {
         query_logitech_with(api, st, clock, &params(budget_ms))
     }
 
-    // ------------------------------------------------------------------ puros
+    // ------------------------------------------------------------------ pure
     #[test]
     fn build_request_exact() {
         let req = build_request(3, 0, 0, &[0x10, 0x04]);
@@ -920,13 +921,13 @@ mod tests {
     #[test]
     fn unified_garbage_is_none() {
         assert_eq!(parse_unified_battery(&resp(6, 0x1A, &[85, 4, 4], 3)), None); // error
-        assert_eq!(parse_unified_battery(&resp(6, 0x1A, &[250, 4, 0], 3)), None); // % imposible
-        assert_eq!(parse_unified_battery(&resp(0xFF, 0x1A, &[85, 4, 0], 3)), None); // error HID++
+        assert_eq!(parse_unified_battery(&resp(6, 0x1A, &[250, 4, 0], 3)), None); // impossible %
+        assert_eq!(parse_unified_battery(&resp(0xFF, 0x1A, &[85, 4, 0], 3)), None); // HID++ error
         assert_eq!(parse_unified_battery(b""), None);
-        assert_eq!(parse_unified_battery(&[0x11, 3, 6, 0x1A, 85]), None); // corto
+        assert_eq!(parse_unified_battery(&[0x11, 3, 6, 0x1A, 85]), None); // short
         let mut long = resp(6, 0x1A, &[85, 4, 0], 3);
         long.push(0);
-        assert_eq!(parse_unified_battery(&long), None); // largo
+        assert_eq!(parse_unified_battery(&long), None); // long
         assert_eq!(parse_unified_battery(&[0u8; 20]), None);
     }
 
@@ -954,7 +955,7 @@ mod tests {
         assert_eq!(slug("¡¡"), "");
     }
 
-    // ------------------------------------------------------------- consultas
+    // ------------------------------------------------------------- queries
     #[test]
     fn query_no_receivers() {
         let clock = FakeClock::default();
@@ -985,12 +986,12 @@ mod tests {
         let clock = FakeClock::default();
         let api = api_with(
             vec![info(0x0002, "x")],
-            Box::new(|_| Err(io::Error::other("dispositivo ocupado"))),
+            Box::new(|_| Err(io::Error::other("device busy"))),
         );
         assert!(q(&api, &mut LogitechState::default(), &clock, 4000).is_empty());
     }
 
-    /// Dispositivo que se apaga: la lectura falla a mitad -> apagado, sin pánico ni cuelgue.
+    /// Device that switches off: the read fails midway -> off, no panic or hang.
     struct Dying {
         reads: u32,
     }
@@ -1000,7 +1001,7 @@ mod tests {
         }
         fn read_timeout(&mut self, _b: &mut [u8], _t: i32) -> io::Result<usize> {
             self.reads += 1;
-            Err(io::Error::other("desenchufado"))
+            Err(io::Error::other("unplugged"))
         }
     }
 
@@ -1016,7 +1017,7 @@ mod tests {
         let out = q(&api, &mut st, &clock, 4000);
         assert_eq!(out.len(), 1);
         assert!(!out[0].connected && out[0].percent.is_none());
-        assert_eq!(clock.ms(), 0); // salió al primer error, sin esperar
+        assert_eq!(clock.ms(), 0); // returned at the first error, without waiting
     }
 
     #[test]
@@ -1026,7 +1027,7 @@ mod tests {
         let out = q(&api, &mut LogitechState::default(), &clock, 1000);
         assert_eq!(out.len(), 1);
         let r = &out[0];
-        // sin nombre legible: nunca se re-etiqueta como otro modelo
+        // no readable name: never re-labelled as another model
         assert_eq!(
             (r.id.as_str(), r.name.as_str(), r.percent, r.charging, r.connected),
             ("logitech c547", "Logitech C547", Some(72), false, true)
@@ -1051,7 +1052,7 @@ mod tests {
             .iter()
             .map(|r| (r.id.as_str(), r.name.as_str(), r.percent, r.connected))
             .collect();
-        // nombre en caché, no se relee
+        // cached name, not read again
         assert_eq!(got, [("g502 x plus", "G502 X PLUS", Some(72), true)]);
         let p = Params { total_budget: Duration::from_millis(500), ..p };
         let second = query_logitech_with(&api_mode(Mode::Silent, &clock), &mut st, &clock, &p);
@@ -1062,7 +1063,7 @@ mod tests {
         assert_eq!(got, [("g502 x plus", "G502 X PLUS", Kind::Mouse, None, false)]);
     }
 
-    /// Api cuya enumeración tarda (espera en la puerta de SystemHid): consume tiempo del reloj falso.
+    /// Api whose enumeration is slow (waits on SystemHid's gate): consumes fake-clock time.
     struct SlowEnum<'a> {
         inner: FakeApi,
         clock: &'a FakeClock,
@@ -1083,7 +1084,7 @@ mod tests {
     fn budget_starts_after_enumeration() {
         let clock = FakeClock::default();
         let mut st = seeded_state();
-        // 2 PID x 1,5 s = 3 s de espera al enumerar; con 4 s de presupuesto aún hay que leer.
+        // 2 PIDs x 1.5 s = 3 s of waiting while enumerating; with a 4 s budget there is still time to read.
         let api = SlowEnum { inner: api_mode(Mode::Mouse, &clock), clock: &clock, ms: 1500 };
         let out = query_logitech_with(&api, &mut st, &clock, &params(4000));
         assert_eq!(out.len(), 1);
@@ -1108,7 +1109,7 @@ mod tests {
         let out = q(&api_mode(Mode::Err { code: 0x09, dev: 2 }, &clock), &mut st, &clock, 1000);
         assert!(out.len() == 1 && !out[0].connected && out[0].percent.is_none());
         assert_eq!(out[0].id, "logitech-c547-2");
-        // hueco vacío: nada
+        // empty slot: nothing
         let out = q(&api_mode(Mode::Err { code: 0x08, dev: 2 }, &clock), &mut st, &clock, 1000);
         assert!(out.is_empty());
         let out = q(&api_mode(Mode::Err { code: 0x05, dev: 2 }, &clock), &mut st, &clock, 1000);
@@ -1130,7 +1131,7 @@ mod tests {
         let out = query_logitech_with(&api, &mut LogitechState::default(), &clock, &Params::default());
         let got: Vec<_> = out.iter().map(|r| (r.percent, r.connected)).collect();
         assert_eq!(got, [(Some(72), true)]);
-        assert!(clock.ms() >= 1200); // esperó de verdad (en tiempo simulado)
+        assert!(clock.ms() >= 1200); // really waited (in simulated time)
     }
 
     #[test]
@@ -1141,7 +1142,7 @@ mod tests {
         let got: Vec<_> = first.iter().map(|r| (r.percent, r.connected)).collect();
         assert_eq!(got, [(Some(72), true)]);
         let second = q(&api_mode(Mode::Silent, &clock), &mut st, &clock, 500);
-        // en reposo: mismo valor y misma hora de lectura (el tooltip dice "leído hace N s")
+        // idle: same value and same read time (the tooltip says "read N s ago")
         let got: Vec<_> = second.iter().map(|r| (r.percent, r.connected, r.read_at)).collect();
         assert_eq!(got, [(Some(72), true, first[0].read_at)]);
     }
@@ -1153,7 +1154,7 @@ mod tests {
         q(&api_mode(Mode::NamedMouse, &clock), &mut st, &clock, 1000);
         clock.advance(599_000);
         let still = q(&api_mode(Mode::Silent, &clock), &mut st, &clock, 500);
-        assert_eq!(still[0].percent, Some(72)); // 599,5 s < 600 s
+        assert_eq!(still[0].percent, Some(72)); // 599.5 s < 600 s
         clock.advance(2_000);
         let gone = q(&api_mode(Mode::Silent, &clock), &mut st, &clock, 500);
         assert!(!gone[0].connected && gone[0].percent.is_none());
@@ -1164,7 +1165,7 @@ mod tests {
         let clock = FakeClock::default();
         let mut st = LogitechState::default();
         q(&api_mode(Mode::NamedMouse, &clock), &mut st, &clock, 1000);
-        // el receptor no lo alcanza
+        // the receiver cannot reach it
         let out = q(&api_mode(Mode::Err { code: 0x04, dev: 3 }, &clock), &mut st, &clock, 1000);
         let got: Vec<_> = out.iter().map(|r| (r.percent, r.connected)).collect();
         assert_eq!(got, [(None, false)]);
@@ -1172,7 +1173,7 @@ mod tests {
 
     #[test]
     fn short_collection_errors_are_heard() {
-        // Los errores HID++ llegan por la colección corta (0x0001), no por la larga.
+        // HID++ errors arrive on the short collection (0x0001), not the long one.
         let clock = FakeClock::default();
         let (lc, sc) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (lc2, sc2, c) = (lc.clone(), sc.clone(), clock.clone());
@@ -1182,8 +1183,8 @@ mod tests {
                 let mut d = Fake::new(Mode::Passive, &c);
                 if path == "short" {
                     d.closed = sc2.clone();
-                    // respuesta de error del receptor al ping del hueco 2 (formato real; el primer
-                    // intercambio usa sw_id 1)
+                    // receiver error answer to the ping of slot 2 (real format; the first
+                    // exchange uses sw_id 1)
                     d.queue.push_back(vec![0x10, 2, 0x8F, 0x00, 0x01, 0x09, 0x00]);
                 } else {
                     d.closed = lc2.clone();
@@ -1196,7 +1197,7 @@ mod tests {
         assert!(lc.load(Ordering::SeqCst) && sc.load(Ordering::SeqCst));
     }
 
-    /// Hardware real (solo lectura). Ejecutar a mano con `--ignored --nocapture`.
+    /// Real hardware (read only). Run by hand with `--ignored --nocapture`.
     #[cfg(windows)]
     #[test]
     #[ignore]
@@ -1205,15 +1206,15 @@ mod tests {
         for n in 1..=2 {
             let t = Instant::now();
             let out = query_logitech(&dsw_hyperx::SystemHid, &mut st);
-            println!("llamada {n}: {:?}", t.elapsed());
+            println!("call {n}: {:?}", t.elapsed());
             for r in &out {
                 println!(
-                    "  {} | {} | {:?} | {:?} | carga={} | conectado={}",
+                    "  {} | {} | {:?} | {:?} | charging={} | connected={}",
                     r.id, r.name, r.kind, r.percent, r.charging, r.connected
                 );
             }
             if out.is_empty() {
-                println!("  (sin lecturas)");
+                println!("  (no readings)");
             }
         }
     }
@@ -1226,7 +1227,7 @@ mod tests {
             vec![info(0x0002, "x")],
             Box::new(move |_| {
                 let mut d = Fake::new(Mode::Mouse, &c);
-                // respuesta tardía de otra consulta (sw_id 0x0A) con un índice equivocado
+                // late answer to another query (sw_id 0x0A) with a wrong index
                 d.queue.push_back(resp(0, 0x0A, &[9], 3));
                 Ok(Box::new(d))
             }),
@@ -1254,7 +1255,7 @@ mod tests {
         clock.advance(10);
         let ctx = Ctx { clock: &clock, p: &Params::default(), seq: Cell::new(0) };
         let mut link = Link { long: Box::new(Dying { reads: 0 }), short: None };
-        // Dying::write funcionaría; si escribiera y leyera, clock/lecturas lo delatarían
+        // Dying::write would work; if it wrote and read, the clock/reads would give it away
         let res = exchange(&ctx, &mut link, &[build_request(1, 0, 0, &[])], STEP_WINDOW, Duration::from_millis(5));
         assert!(res[0].is_none());
         assert_eq!(ctx.seq.get(), 0);
@@ -1264,18 +1265,18 @@ mod tests {
     fn failed_name_read_is_not_cached() {
         let clock = FakeClock::default();
         let mut st = LogitechState::default();
-        // DEVICE_NAME no existe: se muestra la etiqueta de reserva, pero no se recuerda
+        // DEVICE_NAME does not exist: the fallback label is shown, but not remembered
         let out = q(&api_mode(Mode::Mouse, &clock), &mut st, &clock, 2000);
         assert_eq!(out[0].name, "Logitech C547");
         assert!(st.known.is_empty() && st.slot_id.is_empty());
-        // siguiente consulta: el nombre sí llega y ahora se guarda
+        // next query: the name does arrive and is now stored
         let out = q(&api_mode(Mode::NamedMouse, &clock), &mut st, &clock, 2000);
         assert_eq!((out[0].name.as_str(), out[0].id.as_str(), out[0].kind), ("G502", "g502", Kind::Mouse));
         assert_eq!(st.known.len(), 1);
         assert_eq!(st.slot_id.get(&(0xC547, 3)).map(String::as_str), Some("g502"));
     }
 
-    // ------------------------------------------------------------- eventos
+    // ------------------------------------------------------------- events
     fn event_state() -> LogitechState {
         let mut st = LogitechState::default();
         st.remember("g502 x plus", "G502 X PLUS", Kind::Mouse);
@@ -1333,18 +1334,18 @@ mod tests {
         let mut st = event_state();
         let p = [0x4f, 0x08, 0x01, 0x02];
         assert!(st.apply_event(0xC547, &resp(6, 0x1A, &p, 1), at(1)).is_none()); // sw_id != 0
-        assert!(st.apply_event(0xC547, &resp(6, 0x10, &p, 1), at(1)).is_none()); // función 1, sw 0
-        assert!(st.apply_event(0xC547, &resp(6, 0x00, &p, 2), at(1)).is_none()); // dispositivo desconocido
-        assert!(st.apply_event(0xC52B, &resp(6, 0x00, &p, 1), at(1)).is_none()); // otro receptor
-        assert!(st.apply_event(0xC547, &resp(7, 0x00, &p, 1), at(1)).is_none()); // otra feature
+        assert!(st.apply_event(0xC547, &resp(6, 0x10, &p, 1), at(1)).is_none()); // function 1, sw 0
+        assert!(st.apply_event(0xC547, &resp(6, 0x00, &p, 2), at(1)).is_none()); // unknown device
+        assert!(st.apply_event(0xC52B, &resp(6, 0x00, &p, 1), at(1)).is_none()); // other receiver
+        assert!(st.apply_event(0xC547, &resp(7, 0x00, &p, 1), at(1)).is_none()); // other feature
         assert!(st.apply_event(0xC547, &resp(0xFF, 0x00, &p, 1), at(1)).is_none());
-        assert!(st.apply_event(0xC547, &[0x10, 1, 6, 0, 0x4f, 8, 1], at(1)).is_none()); // corto
+        assert!(st.apply_event(0xC547, &[0x10, 1, 6, 0, 0x4f, 8, 1], at(1)).is_none()); // short
         assert!(st.apply_event(0xC547, &[], at(1)).is_none());
         let mut long = resp(6, 0x00, &p, 1);
         long.push(0);
-        assert!(st.apply_event(0xC547, &long, at(1)).is_none()); // largo
-        assert!(st.apply_event(0xC547, &resp(6, 0x00, &[250, 8, 0], 1), at(1)).is_none()); // basura
-        assert_eq!(st.last_ok["g502 x plus"].percent, Some(70)); // la caché no cambió
+        assert!(st.apply_event(0xC547, &long, at(1)).is_none()); // long
+        assert!(st.apply_event(0xC547, &resp(6, 0x00, &[250, 8, 0], 1), at(1)).is_none()); // garbage
+        assert_eq!(st.last_ok["g502 x plus"].percent, Some(70)); // the cache did not change
     }
 
     #[test]
@@ -1365,12 +1366,12 @@ mod tests {
         assert_eq!((r.id.as_str(), r.percent, r.charging), ("g502", Some(55), true));
     }
 
-    // ------------------------------------------------------------- escucha
-    /// Dispositivo que entrega una lista de informes (o un error) y luego calla.
+    // ------------------------------------------------------------- listening
+    /// Device that delivers a list of reports (or an error) and then goes silent.
     struct EvDev(VecDeque<io::Result<Vec<u8>>>);
     impl HidDevice for EvDev {
         fn write(&mut self, _d: &[u8]) -> io::Result<usize> {
-            panic!("la escucha nunca escribe");
+            panic!("the listener never writes");
         }
         fn read_timeout(&mut self, buf: &mut [u8], _t: i32) -> io::Result<usize> {
             match self.0.pop_front() {
@@ -1387,7 +1388,7 @@ mod tests {
         }
     }
 
-    /// Api que solo admite `open_untracked` (y cuenta aperturas); `open` falla.
+    /// Api that only supports `open_untracked` (and counts opens); `open` fails.
     struct ListenApi {
         infos: Vec<HidInfo>,
         devices: Mutex<VecDeque<EvDev>>,
@@ -1398,13 +1399,13 @@ mod tests {
             if v == VID && p == 0xC547 { self.infos.clone() } else { Vec::new() }
         }
         fn open(&self, _p: &str) -> io::Result<Box<dyn HidDevice>> {
-            Err(io::Error::other("la escucha debe usar open_untracked"))
+            Err(io::Error::other("the listener must use open_untracked"))
         }
         fn open_untracked(&self, _p: &str) -> io::Result<Box<dyn HidDevice>> {
             self.opens.fetch_add(1, Ordering::SeqCst);
             match self.devices.lock().unwrap().pop_front() {
                 Some(d) => Ok(Box::new(d)),
-                None => Err(io::Error::other("sin más")),
+                None => Err(io::Error::other("no more")),
             }
         }
     }
@@ -1431,21 +1432,21 @@ mod tests {
     #[test]
     fn listen_delivers_only_events_and_updates_cache() {
         let dev = EvDev(VecDeque::from([
-            Ok(resp(6, 0x1A, &[1, 8, 0], 1)), // respuesta a una petición: se ignora
+            Ok(resp(6, 0x1A, &[1, 8, 0], 1)), // answer to a request: ignored
             Ok(resp(6, 0x00, &[0x4f, 0x08, 0x01, 0x02], 1)),
-            Ok(vec![0x10, 1, 0x8F, 0, 1, 9, 0]), // corto
+            Ok(vec![0x10, 1, 0x8F, 0, 1, 9, 0]), // short
             Ok(resp(6, 0x00, &[0x50, 0x08, 0x00, 0x00], 1)),
         ]));
         let (got, opens, st) = run_listen(vec![dev], 2);
         let v: Vec<_> = got.iter().map(|r| (r.percent, r.charging)).collect();
         assert_eq!(v, [(Some(79), true), (Some(80), false)]);
-        assert_eq!(opens, 1); // solo la colección larga
+        assert_eq!(opens, 1); // only the long collection
         assert_eq!(st.last_ok["g502 x plus"].percent, Some(80));
     }
 
     #[test]
     fn listen_reopens_after_read_error() {
-        let dead = EvDev(VecDeque::from([Err(io::Error::other("desenchufado"))]));
+        let dead = EvDev(VecDeque::from([Err(io::Error::other("unplugged"))]));
         let alive = EvDev(VecDeque::from([Ok(resp(6, 0x00, &[0x4f, 0x08, 0x01, 0x02], 1))]));
         let (got, opens, _) = run_listen(vec![dead, alive], 1);
         assert_eq!(got.len(), 1);
@@ -1468,17 +1469,17 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(2));
     }
 
-    /// Hardware real (solo escucha, nunca escribe): ~20 s en la colección larga del receptor.
-    /// Ejecutar a mano con `--ignored --nocapture`.
+    /// Real hardware (listen only, never writes): ~20 s on the receiver's long collection.
+    /// Run by hand with `--ignored --nocapture`.
     #[cfg(windows)]
     #[test]
     #[ignore]
     fn real_hardware_listen() {
         let api = dsw_hyperx::SystemHid;
-        // El estado se rellena con una consulta normal (solo lectura) para conocer los índices.
+        // The state is filled with a normal (read-only) query to learn the indices.
         let mut st = LogitechState::default();
         for r in query_logitech(&api, &mut st) {
-            println!("consulta: {} | {:?} | carga={} | conectado={}", r.id, r.percent, r.charging, r.connected);
+            println!("query: {} | {:?} | charging={} | connected={}", r.id, r.percent, r.charging, r.connected);
         }
         let state = Mutex::new(st);
         let stop = AtomicBool::new(false);
@@ -1492,12 +1493,12 @@ mod tests {
             listen_events(&api, &state, &stop, &SystemClock, LISTEN_RETRY, &mut |r| {
                 n += 1;
                 println!(
-                    "[{:>5} ms] evento: {} | {:?} | carga={} | conectado={}",
+                    "[{:>5} ms] event: {} | {:?} | charging={} | connected={}",
                     t.elapsed().as_millis(), r.id, r.percent, r.charging, r.connected
                 );
             });
         });
-        println!("eventos en 20 s: {n}");
+        println!("events in 20 s: {n}");
     }
 
     #[test]
@@ -1505,6 +1506,6 @@ mod tests {
         let clock = FakeClock::default();
         let out = q(&api_mode(Mode::Silent, &clock), &mut LogitechState::default(), &clock, 4000);
         assert!(out.is_empty());
-        assert_eq!(clock.ms(), 2500); // ventana de ping, no el presupuesto entero
+        assert_eq!(clock.ms(), 2500); // ping window, not the whole budget
     }
 }

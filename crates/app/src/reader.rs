@@ -1,5 +1,5 @@
-//! Lector en segundo plano: ejecuta una lectura (HID / SetupAPI pueden tardar) en su propio hilo,
-//! sin solaparse consigo mismo, y avisa al hilo de la interfaz cuando hay resultado.
+//! Background reader: runs a read (HID / SetupAPI can be slow) on its own thread,
+//! never overlapping itself, and notifies the UI thread when a result is ready.
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -14,11 +14,11 @@ type DescribeFn<T> = Box<dyn Fn(&T) -> String + Send + Sync>;
 struct Inner<T> {
     name: String,
     read: Mutex<ReadFn<T>>,
-    /// Hace llegar el aviso al hilo de la interfaz (p. ej. `PostMessage`).
+    /// Delivers the notification to the UI thread (e.g. `PostMessage`).
     notify: NotifyFn,
-    /// Texto del resultado para el registro (`summary`).
+    /// Result text for the log (`summary`).
     describe: DescribeFn<T>,
-    busy: Mutex<Option<Instant>>, // Some(inicio) mientras hay una lectura en curso
+    busy: Mutex<Option<Instant>>, // Some(start) while a read is in progress
     idle: Condvar,
     result: Mutex<Option<T>>,
     gate: Mutex<ChangeGate>,
@@ -53,13 +53,13 @@ impl<T: Send + 'static> Reader<T> {
         }
     }
 
-    /// Lanza una lectura. Devuelve `false` (y lo registra) si la anterior sigue en curso.
+    /// Starts a read. Returns `false` (and logs it) if the previous one is still running.
     pub fn start(&self) -> bool {
         {
             let mut busy = lock(&self.inner.busy);
             if let Some(since) = *busy {
                 logfile::write(&format!(
-                    "{}: sigue ocupado desde hace {:.1}s, se salta",
+                    "{}: still busy since {:.1}s ago, skipping",
                     self.inner.name,
                     since.elapsed().as_secs_f64()
                 ));
@@ -72,14 +72,14 @@ impl<T: Send + 'static> Reader<T> {
             .name(self.inner.name.clone())
             .spawn(move || run(&inner));
         if let Err(e) = spawned {
-            logfile::write(&format!("{}: no se pudo crear el hilo: {e}", self.inner.name));
+            logfile::write(&format!("{}: could not create the thread: {e}", self.inner.name));
             self.inner.release();
             return false;
         }
         true
     }
 
-    /// Último resultado entregado (una sola vez). Se llama desde el hilo de la interfaz tras el aviso.
+    /// Last delivered result (only once). Called from the UI thread after the notification.
     pub fn take(&self) -> Option<T> {
         lock(&self.inner.result).take()
     }
@@ -89,7 +89,7 @@ impl<T: Send + 'static> Reader<T> {
         lock(&self.inner.busy).is_some()
     }
 
-    /// Espera a que termine la lectura en curso (para cerrar sin cortar una llamada C).
+    /// Waits for the current read to finish (so shutdown does not cut a C call short).
     pub fn wait_idle(&self, timeout: Duration) -> bool {
         let guard = lock(&self.inner.busy);
         let (guard, _) = self
@@ -121,7 +121,7 @@ fn run<T>(inner: &Arc<Inner<T>>) {
             *lock(&inner.result) = Some(value);
             (inner.notify)();
         }
-        Err(_) => logfile::write("lectura falló"),
+        Err(_) => logfile::write("read failed"),
     }
     inner.release();
 }
@@ -133,7 +133,7 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
-    fn entrega_resultado_y_avisa() {
+    fn delivers_result_and_notifies() {
         let notified = Arc::new(AtomicUsize::new(0));
         let n = Arc::clone(&notified);
         let r = Reader::new("t", || 42u32, |v| v.to_string(), move || {
@@ -148,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn salta_si_sigue_ocupado() {
+    fn skips_if_still_busy() {
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let (started_tx, started_rx) = mpsc::channel::<()>();
         let release_rx = Mutex::new(release_rx);
@@ -168,25 +168,25 @@ mod tests {
         assert!(r.start());
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(r.is_busy());
-        assert!(!r.start(), "segunda lectura debe saltarse");
-        assert!(!r.wait_idle(Duration::from_millis(50)), "sigue ocupado");
+        assert!(!r.start(), "second read must be skipped");
+        assert!(!r.wait_idle(Duration::from_millis(50)), "still busy");
         release_tx.send(()).unwrap();
         assert!(r.wait_idle(Duration::from_secs(5)));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(r.start(), "tras terminar se puede volver a lanzar");
+        assert!(r.start(), "can start again after finishing");
         let _ = release_tx.send(());
         assert!(r.wait_idle(Duration::from_secs(5)));
     }
 
     #[test]
-    fn un_panico_no_deja_el_lector_bloqueado() {
+    fn a_panic_does_not_leave_the_reader_blocked() {
         let n = Arc::new(AtomicUsize::new(0));
         let c = Arc::clone(&n);
         let r = Reader::new(
             "t",
             move || {
                 if c.fetch_add(1, Ordering::SeqCst) == 0 {
-                    panic!("lector roto");
+                    panic!("broken reader");
                 }
                 1u8
             },
@@ -202,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_idle_sin_lectura_vuelve_al_instante() {
+    fn wait_idle_without_a_read_returns_immediately() {
         let r = Reader::new("t", || 0u8, |v| v.to_string(), || {});
         assert!(r.wait_idle(Duration::from_millis(10)));
     }

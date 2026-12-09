@@ -1,4 +1,5 @@
-//! Maquetación pura de la tira (unidades lógicas, 96 ppp), textos, menú y tooltip.
+//! Pure layout of the strip (logical units, 96 dpi), texts, menu and tooltip.
+use dsw_core::i18n::{percent_line, read_ago, tr, Lang, Text};
 use dsw_core::{tier, Kind, Reading, Tier};
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -14,11 +15,11 @@ pub const ICON: f32 = 16.0;
 pub const STRIPE_PERIOD_S: f32 = 2.4;
 pub const STRIPE_BAND: f32 = 8.0;
 
-/// Medidas de texto (las da DirectWrite en Windows; en los tests, un falso).
+/// Text measurements (provided by DirectWrite on Windows; by a fake in the tests).
 pub trait TextMeasure {
-    /// Ancho del número (13 px semibold, cifras tabulares) o de "—".
+    /// Width of the number (13 px semibold, tabular figures) or of "—".
     fn number_width(&self, text: &str) -> f32;
-    /// Ancho del "%" (10 px regular).
+    /// Width of the "%" (10 px regular).
     fn pct_width(&self) -> f32;
 }
 
@@ -36,13 +37,13 @@ pub struct Layout {
     pub width: u32,
     pub height: u32,
     pub capsules: Vec<Capsule>,
-    /// Nada visible: marcador pequeño para llegar siempre al menú.
+    /// Nothing visible: a small marker so the menu is always reachable.
     pub placeholder: bool,
-    /// Hay alguna cápsula cargando (la app lo combina con las animaciones de Windows).
+    /// Some capsule is charging (the app combines this with the Windows animation setting).
     pub animate: bool,
 }
 
-/// Texto del número de una lectura: "—" si está apagada.
+/// Number text of a reading: "—" if it is off.
 pub fn text_of(r: &Reading) -> String {
     match r.percent {
         None => "—".to_string(),
@@ -61,7 +62,7 @@ pub fn capsule_width(r: &Reading, m: &dyn TextMeasure) -> f32 {
     w + PAD_R
 }
 
-/// Como `str.title()` de Python: mayúscula tras cualquier carácter que no sea letra.
+/// Like Python's `str.title()`: uppercase after any character that is not a letter.
 fn title(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_letter = false;
@@ -110,7 +111,8 @@ fn has_g_model(n: &str) -> bool {
     false
 }
 
-/// Copia local de `kind_for` de bluetooth.py (la versión de `dsw-system` es la oficial).
+/// Local copy of `kind_for` from bluetooth.py (the `dsw-system` version is the official one;
+/// keep both in sync).
 pub fn kind_for(name: &str) -> Kind {
     let n = name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
@@ -128,12 +130,12 @@ pub fn kind_for(name: &str) -> Kind {
     Kind::Other
 }
 
-/// Lectura "apagado" para un id visible sin lectura: el dispositivo nunca desaparece.
+/// "Off" reading for a visible id without a reading: the device never disappears.
 pub fn off_reading_for_id(rid: &str) -> Reading {
     Reading::off(rid, name_from_id(rid), kind_for(rid))
 }
 
-/// Lecturas a dibujar: una por id visible (con lectura "apagado" si no hay datos).
+/// Readings to draw: one per visible id (an "off" reading if there is no data).
 pub fn shown(readings: &[Reading], visible_ids: &[String]) -> Vec<Reading> {
     let by_id: HashMap<&str, &Reading> = readings.iter().map(|r| (r.id.as_str(), r)).collect();
     visible_ids
@@ -145,7 +147,7 @@ pub fn shown(readings: &[Reading], visible_ids: &[String]) -> Vec<Reading> {
         .collect()
 }
 
-/// (id, nombre) de las lecturas y de los ids visibles que no tienen lectura.
+/// (id, name) of the readings and of the visible ids that have no reading.
 pub fn menu_entries(readings: &[Reading], visible_ids: &[String]) -> Vec<(String, String)> {
     let mut entries: Vec<(String, String)> =
         readings.iter().map(|r| (r.id.clone(), r.name.clone())).collect();
@@ -179,8 +181,8 @@ pub fn layout(readings: &[Reading], visible_ids: &[String], m: &dyn TextMeasure)
     }
 }
 
-/// Nueva lista de ids visibles tras marcar/desmarcar `id` en el menú, manteniendo el
-/// orden de los dispositivos conocidos.
+/// New list of visible ids after checking/unchecking `id` in the menu, keeping the
+/// order of the known devices.
 pub fn toggle_visible(
     visible_ids: &[String],
     entries: &[(String, String)],
@@ -201,13 +203,14 @@ pub fn toggle_visible(
     ids
 }
 
-pub fn tooltip_text(r: &Reading, now: SystemTime) -> String {
+/// Tooltip text of a capsule, in `lang`: name, then either the off message or the
+/// percentage/charging line and how long ago the reading was taken.
+pub fn tooltip_text(r: &Reading, now: SystemTime, lang: Lang) -> String {
     match r.percent {
-        None => format!("{}\nApagado o desconectado", r.name),
+        None => format!("{}\n{}", r.name, tr(lang, Text::OffOrDisconnected)),
         Some(p) => {
             let secs = now.duration_since(r.read_at).map(|d| d.as_secs()).unwrap_or(0);
-            let state = if r.charging { "cargando" } else { "sin cargar" };
-            format!("{}\n{} % · {}\nLeído hace {} s", r.name, p, state, secs)
+            format!("{}\n{}\n{}", r.name, percent_line(lang, p, r.charging), read_ago(lang, secs))
         }
     }
 }
@@ -219,15 +222,15 @@ pub fn capsule_at(layout: &Layout, x: f32, y: f32) -> Option<&Capsule> {
         .find(|c| x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h)
 }
 
-// ---- iconos (geometría pura; el dibujo la convierte a Direct2D) ---------------------
+// ---- icons (pure geometry; the renderer converts it to Direct2D) ---------------------
 
-/// Primitiva de ruta de un icono, en una caja de 16x16 con origen (0, 0).
+/// Path primitive of an icon, in a 16x16 box with origin (0, 0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Prim {
     MoveTo(f32, f32),
     LineTo(f32, f32),
-    /// Como `arcTo` de Qt: rectángulo de la elipse, ángulo inicial y barrido en grados
-    /// (antihorario positivo, 0 = las 3 en punto), continuando desde el punto actual.
+    /// Like Qt's `arcTo`: ellipse rectangle, start angle and sweep in degrees
+    /// (counter-clockwise positive, 0 = 3 o'clock), continuing from the current point.
     ArcTo { x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32 },
     RoundRect { x: f32, y: f32, w: f32, h: f32, r: f32 },
     Ellipse { cx: f32, cy: f32, r: f32 },
@@ -235,7 +238,7 @@ pub enum Prim {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconDef {
-    /// Rectángulos redondeados que se unen en un único contorno (cuerpo del mando).
+    /// Rounded rectangles merged into a single outline (gamepad body).
     pub union_group: Vec<Prim>,
     pub prims: Vec<Prim>,
 }
@@ -264,15 +267,15 @@ pub fn icon_def(kind: Kind) -> IconDef {
                 rr(10.0, 7.0, 4.5, 6.0, 2.2),
             ],
             prims: vec![
-                Prim::MoveTo(3.6, 7.5), // cruceta
+                Prim::MoveTo(3.6, 7.5), // d-pad
                 Prim::LineTo(6.4, 7.5),
                 Prim::MoveTo(5.0, 6.1),
                 Prim::LineTo(5.0, 8.9),
-                Prim::Ellipse { cx: 10.6, cy: 6.9, r: 0.7 }, // botones
+                Prim::Ellipse { cx: 10.6, cy: 6.9, r: 0.7 }, // buttons
                 Prim::Ellipse { cx: 12.0, cy: 8.2, r: 0.7 },
             ],
         },
-        // ratón (y genérico)
+        // mouse (and generic)
         Kind::Mouse | Kind::Other => IconDef {
             union_group: vec![],
             prims: vec![
@@ -286,7 +289,7 @@ pub fn icon_def(kind: Kind) -> IconDef {
     }
 }
 
-/// Icono de pila (contorno + borne) en una caja de 16x16, para el marcador vacío.
+/// Battery icon (outline + terminal) in a 16x16 box, for the empty marker.
 pub fn battery_icon_def() -> IconDef {
     IconDef {
         union_group: vec![],
@@ -294,12 +297,12 @@ pub fn battery_icon_def() -> IconDef {
     }
 }
 
-/// Polígono del rayo, relativo al origen (x, cy - 5.5); la x lleva el factor 0,95.
+/// Bolt polygon, relative to the origin (x, cy - 5.5); x carries the 0.95 factor.
 pub const BOLT_POINTS: [(f32, f32); 7] =
     [(4.5, 0.0), (0.0, 6.2), (3.0, 6.2), (2.2, 11.0), (7.0, 4.4), (3.9, 4.4), (5.5, 0.0)];
 
 impl IconDef {
-    /// Caja envolvente (x, y, ancho, alto) de las primitivas, sin grosor de trazo.
+    /// Bounding box (x, y, width, height) of the primitives, ignoring stroke width.
     pub fn bounds(&self) -> (f32, f32, f32, f32) {
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         let mut add = |x: f32, y: f32| {
@@ -444,7 +447,7 @@ mod tests {
         let entries = menu_entries(&rd, &s(&["a", "c"]));
         assert_eq!(toggle_visible(&s(&["a", "c"]), &entries, "b", true), s(&["a", "b", "c"]));
         assert_eq!(toggle_visible(&s(&["a", "b", "c"]), &entries, "b", false), s(&["a", "c"]));
-        // un id desconocido previo se mantiene detrás
+        // a previously unknown id stays at the end
         assert_eq!(toggle_visible(&s(&["zz", "c"]), &entries, "a", true), s(&["a", "c", "zz"]));
     }
 
@@ -452,13 +455,16 @@ mod tests {
     fn tooltip_texts() {
         let now = SystemTime::now();
         let off = r("a", "A", None);
-        assert_eq!(tooltip_text(&off, now), "A\nApagado o desconectado");
+        assert_eq!(tooltip_text(&off, now, Lang::En), "A\nOff or disconnected");
+        assert_eq!(tooltip_text(&off, now, Lang::Es), "A\nApagado o desconectado");
         let mut on = r("a", "A", Some(42));
         on.read_at = now - std::time::Duration::from_secs(7);
-        assert_eq!(tooltip_text(&on, now), "A\n42 % · sin cargar\nLeído hace 7 s");
+        assert_eq!(tooltip_text(&on, now, Lang::En), "A\n42 % · not charging\nRead 7 s ago");
+        assert_eq!(tooltip_text(&on, now, Lang::Es), "A\n42 % · sin cargar\nLeído hace 7 s");
         on.charging = true;
-        on.read_at = now + std::time::Duration::from_secs(5); // hora futura: 0 s
-        assert_eq!(tooltip_text(&on, now), "A\n42 % · cargando\nLeído hace 0 s");
+        on.read_at = now + std::time::Duration::from_secs(5); // future time: 0 s
+        assert_eq!(tooltip_text(&on, now, Lang::En), "A\n42 % · charging\nRead 0 s ago");
+        assert_eq!(tooltip_text(&on, now, Lang::Es), "A\n42 % · cargando\nLeído hace 0 s");
     }
 
     #[test]
@@ -471,7 +477,7 @@ mod tests {
 
     #[test]
     fn gamepad_has_its_own_icon() {
-        // El mando es más ancho que alto; el ratón, más alto que ancho.
+        // The gamepad is wider than tall; the mouse is taller than wide.
         let (_, _, pw, ph) = icon_def(Kind::Gamepad).bounds();
         let (_, _, mw, mh) = icon_def(Kind::Mouse).bounds();
         assert!(pw > ph);

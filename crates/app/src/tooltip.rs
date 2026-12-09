@@ -1,24 +1,24 @@
-//! Tooltip de la cápsula bajo el ratón. Lógica pura aquí; el control Win32 está en `host::Tooltip`.
+//! Tooltip of the capsule under the mouse. Pure logic here; the Win32 control is `host::Tooltip`.
 
-/// Qué hacer con el tooltip tras un movimiento del ratón.
+/// What to do with the tooltip after a mouse move.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TipAction {
     None,
     Show { text: String, x: i32, y: i32 },
-    /// Misma cápsula con el tooltip visible, pero el texto cambió (p. ej. "Leído hace N s").
+    /// Same capsule with the tooltip visible, but the text changed (e.g. "Read N s ago").
     SetText(String),
     Hide,
 }
 
-/// Recuerda qué cápsula tiene el tooltip visible, para no reposicionarlo en cada movimiento.
+/// Remembers which capsule has the tooltip visible, so it is not repositioned on every move.
 #[derive(Default)]
 pub struct TipTracker {
-    shown: Option<(String, String)>, // (clave, texto)
+    shown: Option<(String, String)>, // (key, text)
 }
 
 impl TipTracker {
-    /// `hit` = (clave de la cápsula, texto) bajo el ratón, o `None` si no hay ninguna.
-    /// `cursor` en coordenadas de pantalla.
+    /// `hit` = (capsule key, text) under the mouse, or `None` if there is none.
+    /// `cursor` is in screen coordinates.
     pub fn update(&mut self, hit: Option<(&str, String)>, cursor: (i32, i32)) -> TipAction {
         match hit {
             Some((key, text)) => {
@@ -45,7 +45,7 @@ impl TipTracker {
         self.shown.is_some()
     }
 
-    /// El ratón salió de la ventana o se abrió un menú.
+    /// The mouse left the window or a menu was opened.
     pub fn leave(&mut self) -> TipAction {
         if self.shown.take().is_some() {
             TipAction::Hide
@@ -55,9 +55,9 @@ impl TipTracker {
     }
 }
 
-/// Posición de la esquina superior izquierda del tooltip: centrado sobre el cursor, encima si el
-/// cursor está en la mitad inferior del monitor (barra abajo) y debajo si no; siempre dentro del monitor.
-/// `monitor` = (izq, arriba, der, abajo); `size` = (ancho, alto) del tooltip.
+/// Top-left corner of the tooltip: centred on the cursor, above it if the cursor is in the lower
+/// half of the monitor (taskbar at the bottom) and below otherwise; always inside the monitor.
+/// `monitor` = (left, top, right, bottom); `size` = (width, height) of the tooltip.
 pub fn tip_position(cursor: (i32, i32), size: (i32, i32), monitor: (i32, i32, i32, i32)) -> (i32, i32) {
     const GAP: i32 = 16;
     let (ml, mt, mr, mb) = monitor;
@@ -75,7 +75,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn muestra_una_vez_por_capsula() {
+    fn shows_once_per_capsule() {
         let mut t = TipTracker::default();
         assert_eq!(t.update(None, (0, 0)), TipAction::None);
         let a = t.update(Some(("a", "A\nx".into())), (10, 20));
@@ -91,19 +91,19 @@ mod tests {
     }
 
     #[test]
-    fn posicion() {
+    fn position() {
         let mon = (0, 0, 1920, 1080);
-        // barra abajo: el tooltip va encima del cursor
+        // taskbar at the bottom: the tooltip goes above the cursor
         let (x, y) = tip_position((1000, 1060), (200, 60), mon);
         assert_eq!(x, 900);
         assert!(y + 60 < 1060);
-        // barra arriba: debajo
+        // taskbar at the top: below
         let (_, y) = tip_position((1000, 10), (200, 60), mon);
         assert!(y > 10);
-        // se queda dentro del monitor
+        // stays inside the monitor
         assert_eq!(tip_position((5, 1060), (200, 60), mon).0, 0);
         assert_eq!(tip_position((1915, 1060), (200, 60), mon).0, 1720);
-        // monitor secundario con origen negativo
+        // secondary monitor with a negative origin
         let (x, _) = tip_position((-1900, 1060), (200, 60), (-1920, 0, 0, 1080));
         assert!(x >= -1920);
     }

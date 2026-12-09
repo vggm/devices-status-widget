@@ -1,9 +1,9 @@
-//! Meter la tira dentro de la barra de tareas y pintarla nosotros.
+//! Embedding the strip inside the taskbar and painting it ourselves.
 //!
-//! Como hija de `Shell_TrayWnd`, la tira queda tapada exactamente cuando la barra
-//! lo está y se mueve con ella. Una ventana por capas hija solo se puede pintar con
-//! `UpdateLayeredWindow` (ULW_ALPHA, sin posición de destino), con un DIB de 32 bits
-//! premultiplicado de arriba abajo: eso es `push_image`.
+//! As a child of `Shell_TrayWnd`, the strip is covered exactly when the taskbar is
+//! and moves along with it. A child layered window can only be painted with
+//! `UpdateLayeredWindow` (ULW_ALPHA, no destination position), using a top-down
+//! premultiplied 32-bit DIB: that is `push_image`.
 
 use windows::core::{w, Error, PCWSTR};
 use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, POINT, SIZE};
@@ -20,26 +20,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-/// `true` si el HWND sigue siendo una ventana viva. Al reiniciarse el Explorador las hijas de la
-/// antigua `Shell_TrayWnd` se destruyen con ella: la app debe comprobarlo y recrear la ventana.
+/// `true` if the HWND is still a live window. When Explorer restarts, the children of the
+/// old `Shell_TrayWnd` are destroyed with it: the app must check this and recreate the window.
 pub fn is_window(hwnd: HWND) -> bool {
-    // SAFETY: consulta inocua, admite cualquier valor de HWND.
+    // SAFETY: harmless query, accepts any HWND value.
     unsafe { IsWindow(Some(hwnd)) }.as_bool()
 }
 
-/// Hace la ventana hija de la barra de tareas (si no lo es ya). Devuelve el hwnd de la barra.
+/// Makes the window a child of the taskbar (if it is not one already). Returns the taskbar's hwnd.
 ///
-/// Devuelve `None` en estos casos (no distingue entre ellos; usa [`is_window`] para saber si
-/// la ventana murió):
-/// - no hay `Shell_TrayWnd` (Explorador caído o reiniciándose);
-/// - `hwnd` ya no es una ventana (destruida con la barra antigua): hay que recrearla;
-/// - `SetParent` falla (p. ej. contextos DPI incompatibles); en ese caso se restaura el estilo
-///   original de la ventana, que queda como estaba.
+/// Returns `None` in these cases (it does not distinguish them; use [`is_window`] to tell
+/// whether the window died):
+/// - there is no `Shell_TrayWnd` (Explorer crashed or restarting);
+/// - `hwnd` is no longer a window (destroyed with the old taskbar): it must be recreated;
+/// - `SetParent` fails (e.g. incompatible DPI contexts); in that case the window's original
+///   style is restored and it stays as it was.
 pub fn embed(hwnd: HWND) -> Option<HWND> {
     if !is_window(hwnd) {
         return None;
     }
-    // SAFETY: llamadas Win32 con un HWND comprobado; los fallos no tienen más efecto.
+    // SAFETY: Win32 calls with a checked HWND; failures have no further effect.
     unsafe {
         let tray = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok()?;
         if tray.0.is_null() {
@@ -50,15 +50,15 @@ pub fn embed(hwnd: HWND) -> Option<HWND> {
             let child = ((style as u32 & !WS_POPUP.0) | WS_CHILD.0) as isize;
             SetWindowLongPtrW(hwnd, GWL_STYLE, child);
             if SetParent(hwnd, Some(tray)).is_err() {
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style); // deshacer: no dejarla WS_CHILD sin padre
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style); // undo: do not leave it WS_CHILD without a parent
                 return None;
             }
         }
         Some(tray)
     }
 }
-/// Entrega una imagen BGRA premultiplicada (arriba abajo, `width*height*4` bytes) a la
-/// ventana por capas, sin moverla. Devuelve `false` si algo falla.
+/// Delivers a premultiplied BGRA image (top-down, `width*height*4` bytes) to the
+/// layered window without moving it. Returns `false` if anything fails.
 pub fn push_image(hwnd: HWND, width: u32, height: u32, bgra_premul: &[u8]) -> bool {
     let Some(len) = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) else {
         return false;
@@ -67,8 +67,8 @@ pub fn push_image(hwnd: HWND, width: u32, height: u32, bgra_premul: &[u8]) -> bo
     {
         return false;
     }
-    // SAFETY: todos los recursos GDI se liberan al final; los punteros apuntan a locales vivos
-    // y la copia respeta el tamaño exacto del DIB (width*height*4).
+    // SAFETY: all GDI resources are released at the end; the pointers point to live locals
+    // and the copy respects the exact size of the DIB (width*height*4).
     unsafe {
         let screen_dc = GetDC(None);
         if screen_dc.is_invalid() {
@@ -83,7 +83,7 @@ pub fn push_image(hwnd: HWND, width: u32, height: u32, bgra_premul: &[u8]) -> bo
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width as i32,
-                biHeight: -(height as i32), // negativo = de arriba abajo
+                biHeight: -(height as i32), // negative = top-down
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -128,22 +128,22 @@ pub fn push_image(hwnd: HWND, width: u32, height: u32, bgra_premul: &[u8]) -> bo
     }
 }
 
-/// Coloca la tira (coordenadas de cliente de la barra) por encima de las demás hijas.
-/// Devuelve alse si falla (p. ej. la ventana ya no existe).
+/// Places the strip (taskbar client coordinates) above the other children.
+/// Returns `false` on failure (e.g. the window no longer exists).
 pub fn place(hwnd: HWND, x: i32, y: i32) -> bool {
-    // SAFETY: llamada Win32 sin punteros; con un hwnd inválido simplemente falla.
-    // HWND_TOP entre las hijas de la barra: por encima de la capa XAML que la dibuja.
+    // SAFETY: Win32 call without pointers; with an invalid hwnd it simply fails.
+    // HWND_TOP among the taskbar's children: above the XAML layer that draws it.
     unsafe {
         SetWindowPos(hwnd, Some(HWND_TOP), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
     }
     .is_ok()
 }
 
-/// Crea la ventana de la tira: WS_POPUP por capas, sin mostrar. El procedimiento de ventana
-/// lo aporta quien llama. Registrar dos veces la misma clase no es un error (se conserva el wndproc de la primera).
+/// Creates the strip window: layered WS_POPUP, not shown. The window procedure is
+/// supplied by the caller. Registering the same class twice is not an error (the first wndproc is kept).
 pub fn create_layered_window(class_name: &str, wndproc: WNDPROC) -> windows::core::Result<HWND> {
     let name: Vec<u16> = class_name.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: `name` vive hasta después de CreateWindowExW; las estructuras son locales.
+    // SAFETY: `name` lives until after CreateWindowExW; the structures are local.
     unsafe {
         let hinst = GetModuleHandleW(PCWSTR::null())?;
         let wc = WNDCLASSW {
@@ -152,7 +152,7 @@ pub fn create_layered_window(class_name: &str, wndproc: WNDPROC) -> windows::cor
             lpszClassName: PCWSTR(name.as_ptr()),
             ..Default::default()
         };
-        // Clase ya registrada = aceptable; cualquier otro fallo es un error.
+        // Class already registered = acceptable; any other failure is an error.
         if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
             return Err(Error::from_thread());
         }
@@ -179,11 +179,11 @@ mod tests {
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, DestroyWindow, IsWindow};
 
-    /// Destruye la ventana al salir, aunque el test falle.
+    /// Destroys the window on exit, even if the test fails.
     struct Guard(HWND);
     impl Drop for Guard {
         fn drop(&mut self) {
-            // SAFETY: la ventana es nuestra y se crea en este mismo hilo.
+            // SAFETY: the window is ours and is created on this same thread.
             unsafe {
                 let _ = DestroyWindow(self.0);
             }
@@ -196,43 +196,43 @@ mod tests {
 
     #[test]
     fn embed_and_push_image() {
-        let hwnd = create_layered_window("BateriaBarraShellTest", Some(proc)).expect("crear ventana");
+        let hwnd = create_layered_window("DevicesStatusWidgetShellTest", Some(proc)).expect("create window");
         let guard = Guard(hwnd);
 
-        // Imagen 40x20 semitransparente: azul premultiplicado a alfa 128.
+        // Semi-transparent 40x20 image: blue premultiplied at alpha 128.
         let (wd, ht) = (40u32, 20u32);
-        let px = [0x80u8, 0x20, 0x10, 0x80]; // B,G,R,A premultiplicado (<= A)
+        let px = [0x80u8, 0x20, 0x10, 0x80]; // B,G,R,A premultiplied (<= A)
         let img: Vec<u8> = px.iter().copied().cycle().take((wd * ht * 4) as usize).collect();
 
-        // Datos mal dimensionados o vacíos: false, sin pánico.
+        // Wrongly sized or empty data: false, no panic.
         assert!(!push_image(hwnd, wd, ht, &img[..img.len() - 4]));
         assert!(!push_image(hwnd, 0, ht, &[]));
 
-        let tray = embed(hwnd).expect("barra de tareas");
-        // SAFETY: hwnd válido.
+        let tray = embed(hwnd).expect("taskbar");
+        // SAFETY: valid hwnd.
         assert_eq!(unsafe { GetParent(hwnd) }.ok(), Some(tray));
-        // Incrustar otra vez no cambia nada.
+        // Embedding again changes nothing.
         assert_eq!(embed(hwnd), Some(tray));
 
-        assert!(push_image(hwnd, wd, ht, &img), "UpdateLayeredWindow falló");
-        // Lejos de la tira real de Python (que va en x=12): la zona vacía a la izquierda del centro.
+        assert!(push_image(hwnd, wd, ht, &img), "UpdateLayeredWindow failed");
+        // Far from the real strip of the Python version (which sits at x=12): the empty area left of center.
         assert!(place(hwnd, 600, 10));
-        assert!(push_image(hwnd, wd, ht, &img), "segunda entrega tras place");
+        assert!(push_image(hwnd, wd, ht, &img), "second delivery after place");
         std::thread::sleep(std::time::Duration::from_millis(300));
 
         drop(guard);
         assert!(!is_window(hwnd));
-        // Ventana muerta: nada de pánico ni efectos.
+        // Dead window: no panic and no effects.
         assert_eq!(embed(hwnd), None);
         assert!(!place(hwnd, 0, 0));
         assert!(!push_image(hwnd, wd, ht, &img));
-        // SAFETY: consulta inocua.
-        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool(), "la ventana debe destruirse");
+        // SAFETY: harmless query.
+        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool(), "the window must be destroyed");
     }
 
     #[test]
     fn taskbar_queries_are_sane() {
-        let info = crate::placement::taskbar_info().expect("barra");
+        let info = crate::placement::taskbar_info().expect("taskbar");
         assert!(info.rect.right > info.rect.left && info.rect.bottom > info.rect.top);
         let dpi = crate::placement::taskbar_dpi();
         assert!((96..=480).contains(&dpi));

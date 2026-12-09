@@ -1,5 +1,5 @@
-//! Barra de tareas, incrustado de la tira y entrega de imagen (puerto de
-//! `placement.py` y `embed.py`).
+//! Taskbar, embedding of the strip and image delivery (port of
+//! `placement.py` and `embed.py`).
 
 pub mod placement;
 #[cfg(windows)]
