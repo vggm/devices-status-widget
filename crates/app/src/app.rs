@@ -1,5 +1,5 @@
-//! La aplicación: equivale a `App` + `main()` de `bateria_barra/main.py` y a la parte de interacción
-//! de `widget.py`. Todo lo de la vista pasa por `crate::view` (provisional hasta que llegue dsw-view).
+//! The application: the equivalent of `App` + `main()` of the original Python `main.py` and the
+//! interaction part of `widget.py`. Everything view-related goes through `crate::view`.
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use dsw_core::i18n::{Lang, Language};
 use dsw_core::Reading;
 use dsw_hyperx::{query_hyperx, HyperxState, SystemHid};
 use dsw_logitech::{listen_events, query_logitech, LogitechState, SystemClock, LISTEN_RETRY};
@@ -15,7 +16,8 @@ use dsw_shell::placement::{self, DEFAULT_MARGIN};
 use dsw_shell::window;
 use dsw_system::autostart::{self, APP_NAME};
 use dsw_system::bluetooth::{dedupe, read_bt_devices};
-use dsw_system::config::{default_path, load_config, save_config, Config};
+use dsw_system::config::{default_path, load_config, migrate_legacy_default, save_config, Config};
+use dsw_system::os_lang;
 use windows::Win32::Foundation::HWND;
 
 use crate::host::{self, Handler, SingleInstance};
@@ -26,16 +28,16 @@ use crate::tooltip::{TipAction, TipTracker};
 use crate::view::{self, Layout, Renderer};
 use crate::logfile;
 
-/// Tiempo de espera al salir a que terminen las lecturas en curso (lento / HyperX).
+/// How long to wait on exit for in-flight reads to finish (slow / HyperX).
 const WAIT_SLOW: Duration = Duration::from_secs(4);
-/// Margen para que una lectura que espera en la puerta de SystemHid (hasta 4 s) no se corte al salir.
+/// Margin so a read waiting at the SystemHid gate (up to 4 s) is not cut short on exit.
 const WAIT_FAST: Duration = Duration::from_secs(5);
-/// Igual que `query_hyperx()` de Python.
+/// Same as Python's `query_hyperx()`.
 const HYPERX_TIMEOUT_MS: i32 = 1500;
-const WINDOW_CLASS: &str = "BateriaBarraWnd";
-const MSG_CLASS: &str = "BateriaBarraMsg";
+const WINDOW_CLASS: &str = "DevicesStatusWidgetWnd";
+const MSG_CLASS: &str = "DevicesStatusWidgetMsg";
 
-/// `dedupe(lento + rápido)`.
+/// `dedupe(slow + fast)`.
 pub fn merge_readings(slow: &[Reading], fast: Option<&Reading>) -> Vec<Reading> {
     let mut v: Vec<Reading> = slow.to_vec();
     v.extend(fast.cloned());
@@ -46,13 +48,13 @@ fn read_slow(state: &Mutex<LogitechState>) -> Vec<Reading> {
     let mut out = Vec::new();
     match catch_unwind(AssertUnwindSafe(read_bt_devices)) {
         Ok(v) => out.extend(v),
-        Err(_) => logfile::write("lector falló: bluetooth"),
+        Err(_) => logfile::write("reader failed: bluetooth"),
     }
-    // El cerrojo se mantiene durante la consulta (hasta ~4 s): la escucha de eventos espera.
+    // The lock is held during the query (up to ~4 s): the event listener waits.
     let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
     match catch_unwind(AssertUnwindSafe(|| query_logitech(&SystemHid, &mut guard))) {
         Ok(v) => out.extend(v),
-        Err(_) => logfile::write("lector falló: logitech"),
+        Err(_) => logfile::write("reader failed: logitech"),
     }
     out
 }
@@ -61,17 +63,19 @@ fn read_fast(state: &mut HyperxState) -> Vec<Reading> {
     match catch_unwind(AssertUnwindSafe(|| query_hyperx(&SystemHid, state, HYPERX_TIMEOUT_MS))) {
         Ok(r) => vec![r],
         Err(_) => {
-            logfile::write("lector HyperX falló");
+            logfile::write("HyperX reader failed");
             vec![]
         }
     }
 }
 
 struct State {
-    /// Ventana de dibujo (se recrea si el Explorador se reinicia).
+    /// Drawing window (recreated if Explorer restarts).
     hwnd: HWND,
     cfg: Config,
     cfg_path: PathBuf,
+    /// OS UI language, read once at startup (only used when the setting is `Auto`).
+    os_lang: Lang,
     slow: Vec<Reading>,
     fast: Option<Reading>,
     visible: Vec<String>,
@@ -83,15 +87,15 @@ struct State {
     animating: bool,
     t0: Instant,
     exe: PathBuf,
-    /// Tamaño (px) de la última imagen entregada con éxito: el que usa la colocación.
+    /// Size (px) of the last image delivered successfully: the one placement uses.
     img_size: Option<(u32, u32)>,
-    /// Último error de dibujo registrado (para no inundar el registro).
+    /// Last paint error logged (so the log is not flooded).
     last_paint_err: Option<String>,
     embed_failed: bool,
 }
 
 pub struct App {
-    /// Ventana solo de mensajes: temporizadores y avisos de hilos (estable).
+    /// Message-only window: timers and thread notifications (stable).
     msg_hwnd: HWND,
     st: RefCell<State>,
     renderer: Renderer,
@@ -100,15 +104,22 @@ pub struct App {
     tip: RefCell<Option<host::Tooltip>>,
     tracker: RefCell<TipTracker>,
     in_menu: Cell<bool>,
-    /// Resultado del hilo de autoarranque (estado real tras `set_autostart`).
+    /// Result of the autostart thread (real state after `set_autostart`).
     autostart_result: Arc<Mutex<Option<bool>>>,
     autostart_busy: Arc<Mutex<bool>>,
-    /// El temporizador rápido ya pasó de su primer disparo (desfasado) al periodo normal.
+    /// The fast timer has moved from its first (offset) firing to the normal period.
     fast_phased: Cell<bool>,
-    /// Lecturas de eventos Logitech pendientes de aplicar (las deja el hilo "escucha-logitech").
+    /// Logitech event readings waiting to be applied (left by the "listener" thread).
     events: Arc<Mutex<Vec<Reading>>>,
-    /// Registro de las lecturas por evento: solo cuando cambia el resumen.
+    /// Logging of event readings: only when the summary changes.
     event_gate: RefCell<ChangeGate>,
+}
+
+impl State {
+    /// The language the UI is rendered in: the config setting resolved against the OS language.
+    fn lang(&self) -> Lang {
+        self.cfg.language.resolve(self.os_lang)
+    }
 }
 
 impl App {
@@ -124,7 +135,7 @@ impl App {
         merge_readings(&st.slow, st.fast.as_ref())
     }
 
-    /// `_relayout` de Python: recalcula, decide la animación y repinta.
+    /// Python's `_relayout`: recomputes, decides the animation and repaints.
     fn relayout(&self) {
         {
             let mut st = self.st.borrow_mut();
@@ -144,8 +155,8 @@ impl App {
         self.watch();
     }
 
-    /// Dibuja a la escala de la barra y entrega la imagen. Los fallos se registran solo al
-    /// cambiar el error (no a 30 Hz) y se avisa de la recuperación.
+    /// Draws at the taskbar's scale and delivers the image. Failures are logged only when the
+    /// error changes (not at 30 Hz) and recovery is announced.
     fn repaint(&self) {
         let mut st = self.st.borrow_mut();
         let scale = f64::from(st.dpi) / 96.0;
@@ -159,15 +170,15 @@ impl App {
                     st.img_size = Some((img.width, img.height));
                     Ok(())
                 } else {
-                    Err("entregar imagen falló".to_string())
+                    Err("delivering image failed".to_string())
                 }
             }
-            Err(e) => Err(format!("dibujo falló: {e:?}")),
+            Err(e) => Err(format!("paint failed: {e:?}")),
         };
         match outcome {
             Ok(()) => {
                 if st.last_paint_err.take().is_some() {
-                    logfile::write("dibujo recuperado");
+                    logfile::write("paint recovered");
                 }
             }
             Err(msg) => {
@@ -179,24 +190,24 @@ impl App {
         }
     }
 
-    /// Recrea la ventana de dibujo y su tooltip (la antigua murió con `Shell_TrayWnd`).
+    /// Recreates the drawing window and its tooltip (the old one died with `Shell_TrayWnd`).
     fn recreate_window(&self) -> bool {
         match window::create_layered_window(WINDOW_CLASS, Some(host::wndproc)) {
             Ok(h) => {
-                logfile::write("ventana recreada (Explorador reiniciado)");
+                logfile::write("window recreated (Explorer restarted)");
                 self.st.borrow_mut().hwnd = h;
                 *self.tip.borrow_mut() = host::Tooltip::new(h);
                 self.tracker.borrow_mut().leave();
                 true
             }
             Err(e) => {
-                logfile::write(&format!("recrear ventana falló: {e:?}"));
+                logfile::write(&format!("recreating window failed: {e:?}"));
                 false
             }
         }
     }
 
-    /// `_watch`: tema, reincrustar / recrear si el Explorador se reinició, y colocar.
+    /// `_watch`: theme, re-embed / recreate if Explorer restarted, and place.
     fn watch(&self) {
         let light_now = placement::taskbar_is_light();
         let mut need_paint = false;
@@ -212,17 +223,17 @@ impl App {
             if !self.recreate_window() {
                 return;
             }
-            need_paint = true; // la ventana nueva no tiene imagen: se pinta pase lo que pase
+            need_paint = true; // the new window has no image: paint no matter what
         }
         let hwnd = self.st.borrow().hwnd;
         if window::embed(hwnd).is_none() {
-            // Sin Shell_TrayWnd (Explorador reiniciándose): se reintenta en el siguiente ciclo.
+            // No Shell_TrayWnd (Explorer restarting): retried on the next cycle.
             let first = {
                 let mut st = self.st.borrow_mut();
                 !std::mem::replace(&mut st.embed_failed, true)
             };
             if first {
-                logfile::write("incrustar falló (se reintenta cada segundo)");
+                logfile::write("embedding failed (retrying every second)");
             }
             if need_paint {
                 self.repaint();
@@ -243,7 +254,7 @@ impl App {
         }
         let Some(info) = placement::taskbar_info() else { return };
         let st = self.st.borrow();
-        // Tamaño de la imagen realmente entregada (si el último dibujo falló, el de la anterior).
+        // Size of the image actually delivered (if the last paint failed, that of the previous one).
         let Some((w, h)) = st.img_size else { return };
         let (x, y) = placement::client_origin(&info, (w as i32, h as i32), DEFAULT_MARGIN);
         window::place(st.hwnd, x, y);
@@ -257,7 +268,7 @@ impl App {
         }
     }
 
-    /// Evento espontáneo de batería Logitech: sustituye la lectura del mismo id en la lista lenta.
+    /// Spontaneous Logitech battery event: replaces the reading with the same id in the slow list.
     fn on_logi_event(&self) {
         let pending = std::mem::take(&mut *self.events.lock().unwrap_or_else(|e| e.into_inner()));
         if pending.is_empty() {
@@ -278,7 +289,7 @@ impl App {
             self.event_gate.borrow_mut().line(Duration::ZERO, &summary(&changed))
         };
         if let Some(line) = line {
-            logfile::write(&format!("escucha: {line}"));
+            logfile::write(&format!("listener: {line}"));
         }
         self.relayout();
         self.refresh_tip();
@@ -297,32 +308,53 @@ impl App {
         self.fast_reader.start();
     }
 
-    /// `_on_visibility`: guarda la configuración (un fallo no impide el cambio en esta sesión).
+    /// `_on_visibility`: saves the config (a failure does not prevent the change in this session).
     fn set_visible(&self, ids: Vec<String>) {
         {
             let mut st = self.st.borrow_mut();
             st.cfg.visible = ids.clone();
             if let Err(e) = save_config(&st.cfg, &st.cfg_path) {
-                logfile::write(&format!("guardar config falló: {e:?}"));
+                logfile::write(&format!("saving config failed: {e:?}"));
             }
             st.visible = ids;
         }
         self.relayout();
     }
 
-    /// `_on_autostart`: `set_autostart` lanza PowerShell (~1 s): va en un hilo y avisa al terminar.
+    /// Saves the chosen language setting and re-renders the texts. A save failure is logged but
+    /// does not prevent the change in this session.
+    fn set_language(&self, language: Language) {
+        {
+            let mut st = self.st.borrow_mut();
+            if st.cfg.language == language {
+                return;
+            }
+            st.cfg.language = language;
+            if let Err(e) = save_config(&st.cfg, &st.cfg_path) {
+                logfile::write(&format!("saving config failed: {e:?}"));
+            }
+        }
+        // The menu is rebuilt on every open; the tooltip text depends on the language, so drop
+        // the remembered text (it is re-created on the next mouse move).
+        self.tracker.borrow_mut().leave();
+        if let Some(t) = self.tip.borrow_mut().as_mut() {
+            t.hide();
+        }
+    }
+
+    /// `_on_autostart`: `set_autostart` may spawn PowerShell (~1 s): it runs on a thread and notifies when done.
     fn set_autostart(&self, enabled: bool) {
         self.autostart_job(Some(enabled));
     }
 
-    /// Migración al arrancar: el acceso directo antiguo `BateriaBarra.lnk` (Python o 1.ª versión
-    /// Rust) o un valor Run hacia otro programa pasan a un valor Run hacia el exe actual, para
-    /// conservar "Arrancar con Windows" y que arranque antes.
+    /// Startup migration: the old `BateriaBarra.lnk` shortcut (Python or first Rust version), a legacy
+    /// `BateriaBarra` Run value, or a Run value pointing at another program become a Run value for
+    /// the current exe, to keep "Start with Windows" and make it start earlier.
     fn migrate_autostart(&self) {
         self.autostart_job(None);
     }
 
-    /// `Some(on)`: activar/desactivar; `None`: migrar un acceso directo antiguo. Siempre en un hilo.
+    /// `Some(on)`: enable/disable; `None`: migrate an old shortcut. Always on a thread.
     fn autostart_job(&self, enabled: Option<bool>) {
         {
             let mut busy = self.autostart_busy.lock().unwrap_or_else(|e| e.into_inner());
@@ -332,27 +364,27 @@ impl App {
             *busy = true;
         }
         if let Some(on) = enabled {
-            self.st.borrow_mut().autostart = on; // optimista, como la casilla de Qt
+            self.st.borrow_mut().autostart = on; // optimistic, like the Qt checkbox
         }
         let exe = self.st.borrow().exe.clone();
         let result = Arc::clone(&self.autostart_result);
         let busy = Arc::clone(&self.autostart_busy);
         let notify = host::post_notifier(self.msg_hwnd, host::WM_AUTOSTART_DONE);
-        let spawned = std::thread::Builder::new().name("autoarranque".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("autostart".into()).spawn(move || {
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 match enabled {
                     Some(on) => {
                         if let Err(e) = autostart::set_autostart(APP_NAME, on, &exe) {
-                            logfile::write(&format!("arranque con Windows falló: {e:?}"));
+                            logfile::write(&format!("start with Windows failed: {e:?}"));
                         }
                     }
                     None => match autostart::migrate(APP_NAME, &exe) {
                         Ok(true) => logfile::write(&format!(
-                            "arranque con Windows: pasado al registro (Run) hacia {}",
+                            "start with Windows: moved to the registry (Run) for {}",
                             exe.display()
                         )),
                         Ok(false) => {}
-                        Err(e) => logfile::write(&format!("migrar el arranque con Windows falló: {e:?}")),
+                        Err(e) => logfile::write(&format!("migrating start with Windows failed: {e:?}")),
                     },
                 }
                 autostart::is_autostart(APP_NAME, &exe)
@@ -362,12 +394,12 @@ impl App {
             notify();
         });
         if spawned.is_err() {
-            logfile::write("autoarranque: no se pudo crear el hilo");
+            logfile::write("autostart: could not create the thread");
             *self.autostart_busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
         }
     }
 
-    /// La casilla refleja el estado real (`is_autostart`).
+    /// The checkbox reflects the real state (`is_autostart`).
     fn on_autostart_done(&self) {
         let r = self.autostart_result.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(real) = r {
@@ -383,23 +415,31 @@ impl App {
             t.hide();
         }
         self.tracker.borrow_mut().leave();
-        let (hwnd, entries, visible, auto) = {
+        let (hwnd, entries, visible, auto, lang, language) = {
             let st = self.st.borrow();
             let readings = Self::all_readings(&st);
-            (st.hwnd, view::menu_entries(&readings, &st.visible), st.visible.clone(), st.autostart)
+            (
+                st.hwnd,
+                view::menu_entries(&readings, &st.visible),
+                st.visible.clone(),
+                st.autostart,
+                st.lang(),
+                st.cfg.language,
+            )
         };
-        let items = menu::build_menu(&entries, &visible, auto);
-        let cmd = host::show_menu(hwnd, x, y, &items); // modal: los temporizadores siguen entrando
+        let items = menu::build_menu(lang, &entries, &visible, auto, language);
+        let cmd = host::show_menu(hwnd, x, y, &items); // modal: timers keep arriving
         self.in_menu.set(false);
         let Some(choice) = cmd.and_then(|c| menu::decode(c, &entries, &visible, auto)) else { return };
         match choice {
             MenuChoice::Toggle { id, on } => {
-                // Las lecturas pudieron cambiar con el menú abierto: se parte de la lista visible actual.
+                // Readings may have changed while the menu was open: start from the current visible list.
                 let current = self.st.borrow().visible.clone();
                 self.set_visible(view::toggle_visible(&current, &entries, &id, on));
             }
             MenuChoice::Refresh => self.refresh(),
             MenuChoice::Autostart(on) => self.set_autostart(on),
+            MenuChoice::SetLanguage(language) => self.set_language(language),
             MenuChoice::Quit => host::quit(),
         }
     }
@@ -411,15 +451,16 @@ impl App {
         let (hit, cursor) = {
             let st = self.st.borrow();
             let scale = st.dpi as f32 / 96.0;
+            let lang = st.lang();
             let hit = view::capsule_at(&st.layout, x as f32 / scale, y as f32 / scale)
-                .map(|c| (c.reading.id.clone(), view::tooltip_text(&c.reading, SystemTime::now())));
+                .map(|c| (c.reading.id.clone(), view::tooltip_text(&c.reading, SystemTime::now(), lang)));
             (hit, cursor_pos())
         };
         let action = self.tracker.borrow_mut().update(hit.as_ref().map(|(k, t)| (k.as_str(), t.clone())), cursor);
         self.apply_tip(action);
     }
 
-    /// Refresca el tooltip visible (texto "Leído hace N s", u ocultarlo si la cápsula se movió).
+    /// Refreshes the visible tooltip ("Read N s ago" text, or hides it if the capsule moved).
     fn refresh_tip(&self) {
         use windows::Win32::Foundation::POINT;
         use windows::Win32::Graphics::Gdi::ScreenToClient;
@@ -429,7 +470,7 @@ impl App {
         let (cx, cy) = cursor_pos();
         let hwnd = self.st.borrow().hwnd;
         let mut p = POINT { x: cx, y: cy };
-        // SAFETY: puntero a una estructura local.
+        // SAFETY: pointer to a local struct.
         let ok = unsafe { ScreenToClient(hwnd, &mut p) }.as_bool();
         if ok {
             self.mouse_move(p.x, p.y);
@@ -452,14 +493,14 @@ fn cursor_pos() -> (i32, i32) {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
     let mut p = POINT::default();
-    // SAFETY: puntero a una estructura local.
+    // SAFETY: pointer to a local struct.
     unsafe {
         let _ = GetCursorPos(&mut p);
     }
     (p.x, p.y)
 }
 
-/// Adaptador del `Handler` de `host` (las llamadas llegan del procedimiento de ventana).
+/// Adapter for `host`'s `Handler` (calls arrive from the window procedure).
 struct Dispatch(Rc<App>);
 
 impl Handler for Dispatch {
@@ -469,7 +510,7 @@ impl Handler for Dispatch {
                 self.0.slow_reader.start();
             }
             host::TIMER_FAST => {
-                // Tras el primer disparo (desfasado) pasa al periodo normal.
+                // After the first (offset) firing it moves to the normal period.
                 if !self.0.fast_phased.replace(true) {
                     host::set_timer(self.0.msg_hwnd, host::TIMER_FAST, host::FAST_INTERVAL_MS);
                 }
@@ -509,15 +550,15 @@ impl Handler for Dispatch {
     }
 }
 
-/// Hilo "escucha-logitech": eventos de batería espontáneos de los receptores Logitech (solo
-/// escucha). Cada lectura nueva se deja en `events` y se avisa a la interfaz.
+/// "listener" thread: spontaneous battery events from the Logitech receivers (listen-only).
+/// Each new reading is left in `events` and the UI is notified.
 fn spawn_listener(
     state: Arc<Mutex<LogitechState>>,
     events: Arc<Mutex<Vec<Reading>>>,
     stop: Arc<AtomicBool>,
     notify: impl Fn() + Send + Sync + 'static,
 ) -> Option<std::thread::JoinHandle<()>> {
-    let spawned = std::thread::Builder::new().name("escucha-logitech".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("listener".into()).spawn(move || {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             listen_events(&SystemHid, &state, &stop, &SystemClock, LISTEN_RETRY, &mut |r| {
                 events.lock().unwrap_or_else(|e| e.into_inner()).push(r);
@@ -525,25 +566,25 @@ fn spawn_listener(
             });
         }));
         if outcome.is_err() {
-            logfile::write("escucha-logitech falló");
+            logfile::write("listener failed");
         }
     });
     match spawned {
         Ok(h) => Some(h),
         Err(e) => {
-            logfile::write(&format!("escucha-logitech: no se pudo crear el hilo: {e}"));
+            logfile::write(&format!("listener: could not create the thread: {e}"));
             None
         }
     }
 }
 
-/// `main()` de Python. Devuelve el código de salida.
+/// Python's `main()`. Returns the exit code.
 pub fn run() -> i32 {
     let Some(_guard): Option<SingleInstance> = host::acquire_single_instance(host::MUTEX_NAME) else {
         return 0;
     };
     let _ = logfile::init(&logfile::default_path());
-    logfile::write("arranque");
+    logfile::write("startup");
     std::panic::set_hook(Box::new(|info| {
         let thread = std::thread::current();
         let msg = info
@@ -551,29 +592,35 @@ pub fn run() -> i32 {
             .downcast_ref::<&str>()
             .map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "(sin mensaje)".into());
+            .unwrap_or_else(|| "(no message)".into());
         let loc = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-        logfile::write(&format!("PÁNICO en {:?}: {msg} ({loc})", thread.name().unwrap_or("?")));
+        logfile::write(&format!("PANIC in {:?}: {msg} ({loc})", thread.name().unwrap_or("?")));
     }));
     if !host::set_dpi_aware() {
-        logfile::write("DPI Per-Monitor-V2 no activado");
+        logfile::write("DPI Per-Monitor-V2 not enabled");
     }
 
     let renderer = match Renderer::new() {
         Ok(r) => r,
         Err(e) => {
-            logfile::write(&format!("Direct2D no disponible: {e:?}"));
+            logfile::write(&format!("Direct2D not available: {e:?}"));
             return 1;
         }
     };
     let (msg_hwnd, hwnd) = match (host::create_message_window(MSG_CLASS), window::create_layered_window(WINDOW_CLASS, Some(host::wndproc))) {
         (Ok(m), Ok(h)) => (m, h),
         (m, h) => {
-            logfile::write(&format!("crear ventanas falló: {:?} {:?}", m.err(), h.err()));
+            logfile::write(&format!("creating windows failed: {:?} {:?}", m.err(), h.err()));
             return 1;
         }
     };
 
+    // Config migration from the old BateriaBarra folder, before the config is loaded.
+    match migrate_legacy_default() {
+        Ok(true) => logfile::write("config: copied from the legacy BateriaBarra folder"),
+        Ok(false) => {}
+        Err(e) => logfile::write(&format!("config: legacy migration failed: {e:?}")),
+    }
     let cfg_path = default_path();
     let cfg = load_config(&cfg_path);
     let visible = cfg.visible.clone();
@@ -582,7 +629,7 @@ pub fn run() -> i32 {
     let logi = Arc::new(Mutex::new(LogitechState::default()));
     let logi_slow = Arc::clone(&logi);
     let mut hyperx = HyperxState::default();
-    let slow_reader = Reader::new("lento", move || read_slow(&logi_slow), |r| summary(r), host::post_notifier(msg_hwnd, host::WM_SLOW_DONE));
+    let slow_reader = Reader::new("slow", move || read_slow(&logi_slow), |r| summary(r), host::post_notifier(msg_hwnd, host::WM_SLOW_DONE));
     let fast_reader = Reader::new("hyperx", move || read_fast(&mut hyperx), |r| summary(r), host::post_notifier(msg_hwnd, host::WM_FAST_DONE));
 
     let events: Arc<Mutex<Vec<Reading>>> = Arc::new(Mutex::new(Vec::new()));
@@ -596,10 +643,11 @@ pub fn run() -> i32 {
             hwnd,
             cfg,
             cfg_path,
+            os_lang: os_lang(),
             slow: vec![],
             fast: None,
             visible,
-            // Lectura de registro, barata en el hilo de la UI; `migrate_autostart` lo corrige luego.
+            // Registry read, cheap on the UI thread; `migrate_autostart` corrects it later.
             autostart: autostart::is_autostart(APP_NAME, &exe),
             light: false,
             layout: empty,
@@ -626,7 +674,7 @@ pub fn run() -> i32 {
     });
     host::set_handler(Rc::new(Dispatch(Rc::clone(&app))));
 
-    app.relayout(); // pinta el estado inicial y coloca la ventana
+    app.relayout(); // paints the initial state and places the window
     app.refresh();
     app.migrate_autostart();
     host::set_timer(msg_hwnd, host::TIMER_SLOW, host::SLOW_INTERVAL_MS);
@@ -635,8 +683,8 @@ pub fn run() -> i32 {
 
     let code = host::run_message_loop();
 
-    // Primero se destruyen las ventanas (la de dibujo es hija de la barra: si esperásemos sin
-    // bombear mensajes, el Explorador se quedaría bloqueado); después se espera a las lecturas.
+    // Windows are destroyed first (the drawing window is a child of the taskbar: if we waited
+    // without pumping messages, Explorer would hang); then we wait for the reads.
     let hwnd = app.st.borrow().hwnd;
     *app.tip.borrow_mut() = None;
     host::destroy_window(hwnd);
@@ -645,9 +693,9 @@ pub fn run() -> i32 {
     app.fast_reader.wait_idle(WAIT_FAST);
     stop_listen.store(true, Ordering::SeqCst);
     if let Some(h) = listener {
-        let _ = h.join(); // comprueba la señal al menos cada segundo
+        let _ = h.join(); // checks the signal at least every second
     }
-    // Hilo de autoarranque en curso (PowerShell): espera corta para no dejarlo a medias.
+    // Autostart thread in progress (PowerShell): short wait so it is not left half done.
     let t0 = Instant::now();
     while *app.autostart_busy.lock().unwrap_or_else(|e| e.into_inner()) && t0.elapsed() < Duration::from_secs(3) {
         std::thread::sleep(Duration::from_millis(50));

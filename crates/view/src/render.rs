@@ -1,5 +1,5 @@
-//! Dibujo de la tira con Direct2D (render target de DC sobre un DIB de 32 bits
-//! premultiplicado) y DirectWrite.
+//! Drawing of the strip with Direct2D (DC render target over a premultiplied 32-bit DIB)
+//! and DirectWrite.
 use crate::layout::{
     battery_icon_def, icon_def, text_of, IconDef, Layout, Prim, TextMeasure,
     BOLT_POINTS, CAP_H, ICON, INNER_GAP, PAD_L, PAD_V, PLACEHOLDER_W, STRIPE_BAND,
@@ -19,14 +19,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
-/// Imagen BGRA premultiplicada, de arriba abajo.
+/// Premultiplied BGRA image, top-down.
 pub struct Image {
     pub width: u32,
     pub height: u32,
     pub bgra_premul: Vec<u8>,
 }
 
-/// SPI_GETCLIENTAREAANIMATION; si falla la consulta, se asume activado.
+/// SPI_GETCLIENTAREAANIMATION; if the query fails, it is assumed enabled.
 pub fn animations_enabled() -> bool {
     let mut flag = BOOL(1);
     let ok = unsafe {
@@ -87,7 +87,7 @@ pub struct Renderer {
     cache: std::cell::RefCell<Option<Cache>>,
 }
 
-/// Familia a usar: "Segoe UI Variable Text" si está instalada y si no "Segoe UI".
+/// Font family to use: "Segoe UI Variable Text" if installed, otherwise "Segoe UI".
 fn pick_family(dw: &IDWriteFactory) -> &'static str {
     const VARIABLE: &str = "Segoe UI Variable Text";
     unsafe {
@@ -116,7 +116,7 @@ fn make_style(
 ) -> windows::core::Result<TextStyle> {
     unsafe {
         let fam: Vec<u16> = family.encode_utf16().chain(Some(0)).collect();
-        let loc: Vec<u16> = "es-ES".encode_utf16().chain(Some(0)).collect();
+        let loc: Vec<u16> = "en-US".encode_utf16().chain(Some(0)).collect();
         let format = dw.CreateTextFormat(
             PCWSTR(fam.as_ptr()),
             None,
@@ -137,7 +137,7 @@ fn make_style(
         } else {
             None
         };
-        // Ascent/descent de la fuente (como QFontMetricsF) para centrar en vertical.
+        // Font ascent/descent (like QFontMetricsF) to center vertically.
         let (mut ascent, mut descent) = (size * 0.9, size * 0.2);
         let mut coll: Option<IDWriteFontCollection> = None;
         if dw.GetSystemFontCollection(&mut coll, false).is_ok() {
@@ -223,7 +223,7 @@ impl Renderer {
             unsafe { l.GetMetrics(&mut m)? };
             Ok(m.widthIncludingTrailingWhitespace)
         };
-        // Sin DirectWrite que mida, una estimación razonable evita colapsar la cápsula.
+        // Without DirectWrite to measure, a reasonable estimate avoids collapsing the capsule.
         go().unwrap_or(text.chars().count() as f32 * style.format_size_fallback())
     }
 
@@ -235,13 +235,13 @@ impl Renderer {
         self.icons.iter().find(|(kk, _)| *kk == k).map(|(_, g)| g.as_slice()).unwrap_or(&[])
     }
 
-    /// Dibuja `layout` a `scale` (dpi/96).
+    /// Draws `layout` at `scale` (dpi/96).
     ///
-    /// La imagen mide exactamente `ceil(layout.width × scale)` × `ceil(layout.height × scale)`
-    /// (mínimo 1): la app debe dimensionar la ventana con `Image::width/height`, no recalcularlo.
-    /// Las cápsulas y los bordes de 1 px se ajustan a píxeles de dispositivo (nítidos con
-    /// 125 %, 150 %...). Si falla (p. ej. D2DERR_RECREATE_TARGET) devuelve `Err`: quien llama
-    /// conserva la imagen anterior; el siguiente `render` recrea el destino.
+    /// The image is exactly `ceil(layout.width × scale)` × `ceil(layout.height × scale)`
+    /// (minimum 1): the app must size the window with `Image::width/height`, not recompute it.
+    /// Capsules and 1 px borders snap to device pixels (sharp at 125 %, 150 %...). On failure
+    /// (e.g. D2DERR_RECREATE_TARGET) it returns `Err`: the caller keeps the previous image;
+    /// the next `render` recreates the target.
     pub fn render(
         &self,
         layout: &Layout,
@@ -273,7 +273,7 @@ impl Renderer {
                 Ok(Image { width: pw, height: ph, bgra_premul: data })
             }
             Err(e) => {
-                *slot = None; // se recrea en el siguiente fotograma
+                *slot = None; // recreated on the next frame
                 Err(e)
             }
         }
@@ -290,7 +290,7 @@ impl Renderer {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: pw as i32,
-                    biHeight: -(ph as i32), // de arriba abajo
+                    biHeight: -(ph as i32), // top-down
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -339,8 +339,8 @@ impl Renderer {
         let ident = mat(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
         rt.BeginDraw();
         rt.SetTransform(&ident);
-        // Fondo casi invisible (alfa 1/255): sin él, Windows deja pasar los clics por los
-        // píxeles totalmente transparentes.
+        // Almost invisible background (alpha 1/255): without it, Windows lets clicks pass through
+        // fully transparent pixels.
         rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 / 255.0 }));
         let ctx = Ctx { rt, brush: &c.brush, layer: &c.layer, pal, scale, base, ident };
         let drawn = if layout.placeholder {
@@ -365,7 +365,7 @@ impl Renderer {
         }
     }
 
-    /// Rectángulo lógico -> píxeles de dispositivo enteros (izq, arriba, der, abajo).
+    /// Logical rectangle -> whole device pixels (left, top, right, bottom).
     fn snap(ctx: &Ctx, x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
         let s = ctx.scale;
         let x0 = (x * s).round();
@@ -375,7 +375,7 @@ impl Renderer {
         (x0, y0, x1, y1)
     }
 
-    /// Borde interior de 1 píxel de dispositivo, centrado en medios píxeles.
+    /// Inner border of 1 device pixel, centered on half pixels.
     unsafe fn device_border(&self, ctx: &Ctx, d: (f32, f32, f32, f32), c: Rgba) {
         let r = ((d.3 - d.1) / 2.0 - 0.5).max(0.0);
         let inner = D2D1_ROUNDED_RECT {
@@ -431,7 +431,7 @@ impl Renderer {
                         Tier::Low => pal.fill_low,
                         _ => pal.ink(0.13),
                     };
-                    // relleno = pastilla ∩ rectángulo de nivel
+                    // fill = pill ∩ level rectangle
                     let fill_rect = self.d2d.CreateRectangleGeometry(&rect(d.0, d.1, fill_x1, d.3))?;
                     let fill_geom = self.combine(&pill, &fill_rect, D2D1_COMBINE_MODE_INTERSECT)?;
                     ctx.brush.SetColor(&color(fill_col));
@@ -449,16 +449,16 @@ impl Renderer {
             };
             self.device_border(ctx, d, border);
 
-            // contenido en coordenadas lógicas, anclado al borde izquierdo ya ajustado
+            // content in logical coordinates, anchored to the already snapped left edge
             let x = d.0 / s;
             let cy = (d.1 + d.3) / 2.0 / s;
-            // icono (trazo de 1,5 px lógicos: proporcional a la escala)
+            // icon (1.5 logical px stroke: proportional to the scale)
             rt.SetTransform(&ctx.translated(x + PAD_L, cy - ICON / 2.0));
             let icol = if t == Tier::Off { pal.off } else { pal.icon };
             self.stroke_geoms(ctx, self.icon_for(r.kind), icol, 1.5);
             rt.SetTransform(&ctx.base);
 
-            // número
+            // number
             let tx = x + PAD_L + ICON + INNER_GAP;
             let text = text_of(r);
             let num_col = match t {
@@ -509,7 +509,7 @@ impl Renderer {
         }
     }
 
-    /// Bandas de 8 px inclinadas 25 grados, desplazándose un periodo. `cx`/`cy` en píxeles de dispositivo.
+    /// 8 px bands tilted 25 degrees, shifting by one period. `cx`/`cy` in device pixels.
     fn paint_stripes(
         &self,
         ctx: &Ctx,
@@ -537,7 +537,7 @@ impl Renderer {
             rt.SetTransform(&ctx.ident);
             rt.PushLayer(&params, ctx.layer);
             std::mem::ManuallyDrop::drop(&mut params.geometricMask);
-            // la máscara ya está en el espacio de la pila; el resto con la rotación de 25º
+            // the mask is already in the strip's space; the rest uses the 25° rotation
             let (s, c) = 25.0f32.to_radians().sin_cos();
             let k = ctx.scale;
             rt.SetTransform(&mat(c * k, s * k, -s * k, c * k, cx, cy));
@@ -620,8 +620,8 @@ impl Ctx<'_> {
     }
 }
 
-/// Destino de dibujo reutilizado mientras el tamaño no cambia. Orden de campos = orden de
-/// liberación: objetos D2D primero, luego el DC y por último el DIB.
+/// Drawing target reused while the size does not change. Field order = release order:
+/// D2D objects first, then the DC and finally the DIB.
 struct Cache {
     w: u32,
     h: u32,
@@ -651,7 +651,7 @@ impl Drop for ObjGuard {
     }
 }
 
-/// Convierte la definición pura de un icono en geometrías Direct2D (a trazar con 1,5 px).
+/// Converts the pure definition of an icon into Direct2D geometries (to stroke at 1.5 px).
 fn build_icon(d2d: &ID2D1Factory, def: &IconDef) -> windows::core::Result<Vec<ID2D1Geometry>> {
     unsafe {
         let mut out: Vec<ID2D1Geometry> = Vec::new();
@@ -662,7 +662,7 @@ fn build_icon(d2d: &ID2D1Factory, def: &IconDef) -> windows::core::Result<Vec<ID
                 radiusY: r,
             })
         };
-        // cuerpo unido (mando)
+        // merged body (gamepad)
         let mut body: Option<ID2D1Geometry> = None;
         for p in &def.union_group {
             if let Prim::RoundRect { x, y, w, h, r } = *p {
@@ -687,7 +687,7 @@ fn build_icon(d2d: &ID2D1Factory, def: &IconDef) -> windows::core::Result<Vec<ID
         }
         out.extend(body);
 
-        // trazos abiertos (MoveTo/LineTo/ArcTo consecutivos) en una sola ruta
+        // open strokes (consecutive MoveTo/LineTo/ArcTo) in a single path
         let path = d2d.CreatePathGeometry()?;
         let sink = path.Open()?;
         let mut open = false;
@@ -707,7 +707,7 @@ fn build_icon(d2d: &ID2D1Factory, def: &IconDef) -> windows::core::Result<Vec<ID
                     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
                     let a = (start + sweep).to_radians();
                     let end = (cx + w / 2.0 * a.cos(), cy - h / 2.0 * a.sin());
-                    // Qt: ángulos antihorarios con y hacia arriba; sweep negativo = horario en pantalla
+                    // Qt: counter-clockwise angles with y up; negative sweep = clockwise on screen
                     sink.AddArc(&D2D1_ARC_SEGMENT {
                         point: pt(end.0, end.1),
                         size: D2D_SIZE_F { width: w / 2.0, height: h / 2.0 },
@@ -735,7 +735,7 @@ fn build_icon(d2d: &ID2D1Factory, def: &IconDef) -> windows::core::Result<Vec<ID
             out.push(path.cast()?);
         }
 
-        // formas cerradas sueltas
+        // loose closed shapes
         for p in &def.prims {
             match *p {
                 Prim::RoundRect { x, y, w, h, r } => out.push(rrect(x, y, w, h, r)?.cast()?),
@@ -778,7 +778,7 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    // ---- PNG mínimo sin dependencias (bloques deflate "stored") ----
+    // ---- Minimal dependency-free PNG (deflate "stored" blocks) ----
     fn crc32(data: &[u8]) -> u32 {
         let mut c = 0xFFFF_FFFFu32;
         for &b in data {
@@ -830,7 +830,7 @@ mod tests {
         std::fs::write(path, png).unwrap();
     }
 
-    /// Compone sobre un fondo opaco (barra de tareas simulada).
+    /// Composites over an opaque background (simulated taskbar).
     fn composite(img: &Image, bg: [u8; 3]) -> Vec<u8> {
         let mut out = Vec::with_capacity(img.width as usize * img.height as usize * 3);
         for px in img.bgra_premul.chunks(4) {
@@ -844,9 +844,9 @@ mod tests {
 
     fn preview_dir() -> std::path::PathBuf {
         let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        // rust/crates/view -> rust/dist/preview (en Windows el exe se ejecuta con la ruta del contenedor
-        // inexistente: se usa la carpeta pasada por BB_PREVIEW_DIR o, si no, la relativa al exe)
-        if let Ok(d) = std::env::var("BB_PREVIEW_DIR") {
+        // rust/crates/view -> rust/dist/preview (on Windows the exe runs with the container path
+        // missing: use the folder given by DSW_PREVIEW_DIR or, failing that, the one relative to the exe)
+        if let Ok(d) = std::env::var("DSW_PREVIEW_DIR") {
             return d.into();
         }
         if let Ok(exe) = std::env::current_exe() {
@@ -873,9 +873,9 @@ mod tests {
         assert_eq!(img.width, (l.width as f32 * scale).ceil() as u32);
         assert_eq!(img.height, (l.height as f32 * scale).ceil() as u32);
         assert_eq!(img.bgra_premul.len(), (img.width * img.height * 4) as usize);
-        // esquina (fuera de la pastilla): alfa 1, no 0
-        assert_eq!(img.bgra_premul[3], 1, "alfa de fondo");
-        assert!(img.bgra_premul.chunks(4).any(|p| p[3] > 100), "hay píxeles opacos");
+        // corner (outside the pill): alpha 1, not 0
+        assert_eq!(img.bgra_premul[3], 1, "background alpha");
+        assert!(img.bgra_premul.chunks(4).any(|p| p[3] > 100), "there are opaque pixels");
     }
 
     fn capsule_shapes(r: &Renderer) -> Vec<Reading> {
@@ -896,7 +896,7 @@ mod tests {
             for light in [false, true] {
                 let img = r.render(&l, palette_for(light), 0.0, scale).unwrap();
                 check_basic(&img, &l, scale);
-                save(&format!("a_dos_{}_{}.png", tag, if light { "claro" } else { "oscuro" }), &img, light);
+                save(&format!("a_two_{}_{}.png", tag, if light { "light" } else { "dark" }), &img, light);
             }
         }
     }
@@ -911,10 +911,10 @@ mod tests {
             for light in [false, true] {
                 let img = r.render(&l, palette_for(light), 0.3, scale).unwrap();
                 check_basic(&img, &l, scale);
-                save(&format!("b_carga_{}_{}.png", tag, if light { "claro" } else { "oscuro" }), &img, light);
+                save(&format!("b_charging_{}_{}.png", tag, if light { "light" } else { "dark" }), &img, light);
             }
         }
-        // la animación cambia píxeles entre fases
+        // the animation changes pixels between phases
         let a = r.render(&l, palette_for(false), 0.0, 1.0).unwrap();
         let b = r.render(&l, palette_for(false), 0.5, 1.0).unwrap();
         assert_ne!(a.bgra_premul, b.bgra_premul);
@@ -929,10 +929,10 @@ mod tests {
             let img = r.render(&l, palette_for(false), 0.0, scale).unwrap();
             assert_eq!(img.width, (28.0 * scale) as u32);
             check_basic_placeholder(&img);
-            save(&format!("c_vacio_{}_oscuro.png", tag), &img, false);
+            save(&format!("c_empty_{}_dark.png", tag), &img, false);
         }
         let img = r.render(&l, palette_for(true), 0.0, 1.0).unwrap();
-        save("c_vacio_1x_claro.png", &img, true);
+        save("c_empty_1x_light.png", &img, true);
     }
 
     fn check_basic_placeholder(img: &Image) {
@@ -954,7 +954,7 @@ mod tests {
             for (scale, tag) in [(1.0, "1x"), (3.0, "3x"), (1.5, "1_5x")] {
                 let img = r.render(&l, palette_for(light), 0.5, scale).unwrap();
                 check_basic(&img, &l, scale);
-                save(&format!("d_estados_{}_{}.png", tag, if light { "claro" } else { "oscuro" }), &img, light);
+                save(&format!("d_states_{}_{}.png", tag, if light { "light" } else { "dark" }), &img, light);
             }
         }
     }
@@ -969,7 +969,7 @@ mod tests {
             .chunks(3)
             .map(|p| (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0)
             .fold(f32::MAX, f32::min);
-        assert!(darkest < 0.35, "trazo más oscuro {darkest}");
+        assert!(darkest < 0.35, "darkest stroke {darkest}");
     }
 
     #[test]
@@ -978,7 +978,7 @@ mod tests {
         let w1 = r.number_width("1");
         let w8 = r.number_width("8");
         assert!(w1 > 4.0 && w1 < 12.0, "w1 = {w1}");
-        assert!((w1 - w8).abs() < 0.01, "cifras tabulares: {w1} vs {w8}");
+        assert!((w1 - w8).abs() < 0.01, "tabular figures: {w1} vs {w8}");
         assert!(r.number_width("100") > r.number_width("10"));
         let p = r.pct_width();
         assert!(p > 4.0 && p < 12.0, "% = {p}");
@@ -1001,8 +1001,8 @@ mod tests {
         assert_eq!(n.bgra_premul, z.bgra_premul);
     }
 
-    /// Con 125 %, 150 % y 175 % el borde de 1 px cae en una sola fila de dispositivo
-    /// (fila y = round(2*scale)) y no se reparte entre dos.
+    /// At 125 %, 150 % and 175 % the 1 px border falls on a single device row
+    /// (row y = round(2*scale)) and is not split across two.
     #[test]
     fn fractional_scale_border_is_sharp() {
         let r = Renderer::new().expect("renderer");
@@ -1013,14 +1013,14 @@ mod tests {
             let top = (2.0 * scale).round() as usize;
             let mid = w / 2;
             let a = |y: usize| img.bgra_premul[(y * w + mid) * 4 + 3];
-            assert_eq!(a(top - 1), 1, "escala {scale}: fila sobre el borde");
-            assert!(a(top) > 1, "escala {scale}: fila del borde");
-            assert_ne!(a(top), a(top + 1), "escala {scale}: borde en una sola fila");
-            assert_eq!(a(top + 1), a(top + 2), "escala {scale}: interior uniforme");
+            assert_eq!(a(top - 1), 1, "scale {scale}: row above the border");
+            assert!(a(top) > 1, "scale {scale}: border row");
+            assert_ne!(a(top), a(top + 1), "scale {scale}: border on a single row");
+            assert_eq!(a(top + 1), a(top + 2), "scale {scale}: uniform interior");
         }
     }
 
-    /// Todas las cápsulas (también tras rayas/texto de la anterior) tienen el mismo borde.
+    /// Every capsule (also after the previous one's stripes/text) has the same border.
     #[test]
     fn border_row_is_same_for_every_capsule() {
         let r = Renderer::new().expect("renderer");
@@ -1032,7 +1032,7 @@ mod tests {
         let l = layout(&rds, &ids(&["a", "b", "c"]), &r);
         let img = r.render(&l, palette_for(false), 0.2, 2.0).unwrap();
         let w = img.width as usize;
-        let row = 2 * 2; // y = 2 logico * escala
+        let row = 2 * 2; // y = 2 logical * scale
         for c in &l.capsules {
             let x = ((c.x + c.w - 14.0) * 2.0) as usize;
             let above = img.bgra_premul[((row - 1) * w + x) * 4 + 3];

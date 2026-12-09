@@ -1,6 +1,6 @@
-//! Colores según el tema de la barra: tinta clara sobre barra oscura y al revés.
+//! Colors according to the taskbar theme: light ink on a dark taskbar and vice versa.
 
-/// Color RGBA de 8 bits, sin premultiplicar.
+/// 8-bit RGBA color, not premultiplied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgba {
     pub r: u8,
@@ -18,7 +18,7 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
 }
 
 impl Rgba {
-    /// Luminancia relativa simple (0..1), como `_lum` de los tests de Python.
+    /// Simple relative luminance (0..1), like `_lum` in the Python tests.
     pub fn luminance(&self) -> f32 {
         (0.2126 * self.r as f32 + 0.7152 * self.g as f32 + 0.0722 * self.b as f32) / 255.0
     }
@@ -26,7 +26,7 @@ impl Rgba {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
-    /// Base de rellenos, bordes y rayas (con transparencia).
+    /// Base of fills, borders and stripes (used with transparency).
     pub ink_rgb: (u8, u8, u8),
     pub icon: Rgba,
     pub off: Rgba,
@@ -40,7 +40,7 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Tinta con alfa `a` (0..1), redondeado como `round(a * 255)`.
+    /// Ink with alpha `a` (0..1), rounded like `round(a * 255)`.
     pub fn ink(&self, a: f32) -> Rgba {
         let (r, g, b) = self.ink_rgb;
         rgba(r, g, b, (a * 255.0).round().clamp(0.0, 255.0) as u8)
@@ -60,8 +60,8 @@ static DARK: Palette = Palette {
     border_low: rgba(240, 149, 149, 115), // round(.45 * 255)
 };
 
-// Barra clara (#f3f3f3 aprox.): misma composición con tinta negra; ámbar y rojo más
-// saturados porque sobre blanco el tinte pálido no se distingue.
+// Light taskbar (about #f3f3f3): same composition with black ink; amber and red are more
+// saturated because a pale tint is indistinguishable on white.
 static LIGHT: Palette = Palette {
     ink_rgb: (0, 0, 0),
     icon: rgb(0x1f, 0x1f, 0x1f),
@@ -71,7 +71,7 @@ static LIGHT: Palette = Palette {
     number: rgb(0x1a, 0x1a, 0x1a),
     number_low: rgb(0x8E, 0x1F, 0x1F),
     fill_mid: rgba(239, 159, 39, 97),  // round(.38 * 255)
-    fill_low: rgba(226, 75, 74, 76),   // round(.30 * 255), Python redondea 76,5 a 76
+    fill_low: rgba(226, 75, 74, 76),   // round(.30 * 255), Python rounds 76.5 to 76
     border_low: rgba(200, 60, 60, 140), // round(.55 * 255)
 };
 

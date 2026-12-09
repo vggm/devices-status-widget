@@ -80,6 +80,13 @@ pub mod hid {
     pub trait HidApi: Send + Sync {
         fn enumerate(&self, vendor_id: u16, product_id: u16) -> Vec<HidInfo>;
         fn open(&self, path: &str) -> io::Result<Box<dyn HidDevice>>;
+
+        /// Like `open`, for a handle kept open indefinitely (the Logitech event listener).
+        /// Implementations that make `enumerate` wait for open devices (see `SystemHid`) must not
+        /// count these, or every enumeration would stall. Default: same as `open`.
+        fn open_untracked(&self, path: &str) -> io::Result<Box<dyn HidDevice>> {
+            self.open(path)
+        }
     }
 }
 

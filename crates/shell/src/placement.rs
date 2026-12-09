@@ -1,8 +1,8 @@
-//! Colocación de la tira sobre la barra de tareas.
+//! Placement of the strip on the taskbar.
 //!
-//! Todas las coordenadas están en PÍXELES FÍSICOS de pantalla.
+//! All coordinates are in PHYSICAL screen PIXELS.
 
-/// Rectángulo en píxeles (como `RECT` de Windows).
+/// Rectangle in pixels (like Windows' `RECT`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {
     pub left: i32,
@@ -19,27 +19,27 @@ impl Rect {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskbarInfo {
-    /// Rect de la barra (px físicos).
+    /// Taskbar rect (physical px).
     pub rect: Rect,
     pub aligned_left: bool,
-    /// x izquierda de la zona de bandeja (px físicos).
+    /// Left x of the tray area (physical px).
     pub tray_left: Option<i32>,
     pub autohide: bool,
-    /// Rect del monitor de la barra (solo se rellena con auto-ocultar).
+    /// Rect of the taskbar's monitor (only filled in with auto-hide).
     pub monitor: Option<Rect>,
 }
 
 impl TaskbarInfo {
-    /// Barra sin auto-ocultar ni monitor (valores por defecto de Python).
+    /// Taskbar without auto-hide or monitor (the Python defaults).
     pub const fn new(rect: Rect, aligned_left: bool, tray_left: Option<i32>) -> Self {
         TaskbarInfo { rect, aligned_left, tray_left, autohide: false, monitor: None }
     }
 }
 
-/// Margen por defecto entre la tira y el borde/bandeja.
+/// Default margin between the strip and the edge/tray.
 pub const DEFAULT_MARGIN: i32 = 12;
 
-/// Esquina superior izquierda (px físicos) del widget de tamaño `size` (ancho, alto).
+/// Top-left corner (physical px) of the widget of size `size` (width, height).
 pub fn compute_origin(info: &TaskbarInfo, size: (i32, i32), margin: i32) -> (i32, i32) {
     let Rect { left, top, right, bottom } = info.rect;
     let (width, height) = size;
@@ -50,31 +50,31 @@ pub fn compute_origin(info: &TaskbarInfo, size: (i32, i32), margin: i32) -> (i32
     } else {
         right - 260 - width
     };
-    // div_euclid = división entera con suelo, como `//` de Python.
+    // div_euclid = floor integer division, like Python's `//`.
     let mut y = top + ((bottom - top) - height).div_euclid(2);
     if info.autohide {
         if let Some(m) = info.monitor {
-            // Barra oculta: su rect queda casi fuera de pantalla; mantener la tira dentro del monitor.
+            // Hidden taskbar: its rect is almost off-screen; keep the strip inside the monitor.
             y = y.min(m.bottom - height).max(m.top);
         }
     }
     (x, y)
 }
 
-/// Origen dentro de la ventana de la barra (para la tira incrustada como hija suya).
-/// Se ignora el ajuste de auto-ocultar: la hija se mueve sola con la barra.
+/// Origin inside the taskbar window (for the strip embedded as its child).
+/// The auto-hide adjustment is ignored: the child moves with the taskbar by itself.
 pub fn client_origin(info: &TaskbarInfo, size: (i32, i32), margin: i32) -> (i32, i32) {
     let shown = TaskbarInfo { autohide: false, ..*info };
     let (x, y) = compute_origin(&shown, size, margin);
     (x - info.rect.left, y - info.rect.top)
 }
 
-/// Interpreta `SystemUsesLightTheme`; sin el valor, Windows usa barra oscura.
+/// Interprets `SystemUsesLightTheme`; without the value, Windows uses a dark taskbar.
 pub fn light_from_value(value: Option<u32>) -> bool {
     value == Some(1)
 }
 
-/// `TaskbarAl == 0` es alineada a la izquierda; ausente = centrada.
+/// `TaskbarAl == 0` means left-aligned; absent = centered.
 pub fn aligned_left_from_value(value: Option<u32>) -> bool {
     value == Some(0)
 }
@@ -95,32 +95,32 @@ mod sys {
     use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowRect};
 
-    /// Pone el hilo en DPI per-monitor v2 y restaura el contexto anterior al soltarse.
+    /// Puts the thread in per-monitor v2 DPI awareness and restores the previous context on drop.
     struct DpiGuard(DPI_AWARENESS_CONTEXT);
     impl DpiGuard {
         fn new() -> Self {
-            // SAFETY: llamada simple sin punteros.
+            // SAFETY: simple call with no pointers.
             DpiGuard(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
         }
     }
     impl Drop for DpiGuard {
         fn drop(&mut self) {
             if !self.0 .0.is_null() {
-                // SAFETY: restaura el contexto devuelto por la propia llamada anterior.
+                // SAFETY: restores the context returned by the earlier call itself.
                 unsafe { SetThreadDpiAwarenessContext(self.0) };
             }
         }
     }
 
     fn tray_hwnd() -> Option<HWND> {
-        // SAFETY: cadenas literales terminadas en nulo.
+        // SAFETY: null-terminated string literals.
         let h = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.ok()?;
         (!h.0.is_null()).then_some(h)
     }
 
     fn window_rect(hwnd: HWND) -> Option<Rect> {
         let mut r = RECT::default();
-        // SAFETY: r es un RECT válido en la pila.
+        // SAFETY: r is a valid RECT on the stack.
         unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
         Some(Rect::new(r.left, r.top, r.right, r.bottom))
     }
@@ -128,7 +128,7 @@ mod sys {
     fn read_dword(subkey: PCWSTR, name: PCWSTR) -> Option<u32> {
         let mut data: u32 = 0;
         let mut size = std::mem::size_of::<u32>() as u32;
-        // SAFETY: data/size apuntan a memoria local válida del tamaño indicado.
+        // SAFETY: data/size point to valid local memory of the stated size.
         let err = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -148,16 +148,16 @@ mod sys {
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
             ..Default::default()
         };
-        // SAFETY: abd inicializado con su tamaño.
+        // SAFETY: abd initialized with its size.
         let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) } as u32;
         state & ABS_AUTOHIDE != 0
     }
 
     fn monitor_rect(hwnd: HWND) -> Option<Rect> {
-        // SAFETY: hwnd válido; con NEAREST siempre hay monitor.
+        // SAFETY: valid hwnd; with NEAREST there is always a monitor.
         let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        // SAFETY: mi con cbSize correcto.
+        // SAFETY: mi has the correct cbSize.
         if !unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
             return None;
         }
@@ -165,13 +165,13 @@ mod sys {
         Some(Rect::new(r.left, r.top, r.right, r.bottom))
     }
 
-    /// Rect (px físicos) de Shell_TrayWnd, alineación y x izquierda de TrayNotifyWnd.
-    /// Devuelve `None` si no hay barra de tareas.
+    /// Rect (physical px) of Shell_TrayWnd, alignment and left x of TrayNotifyWnd.
+    /// Returns `None` if there is no taskbar.
     pub fn taskbar_info() -> Option<TaskbarInfo> {
         let _dpi = DpiGuard::new();
         let tb = tray_hwnd()?;
         let rect = window_rect(tb)?;
-        // SAFETY: tb es un HWND obtenido hace un instante; cadenas literales.
+        // SAFETY: tb is an HWND obtained a moment ago; string literals.
         let tray = unsafe { FindWindowExW(Some(tb), None, w!("TrayNotifyWnd"), PCWSTR::null()) }.ok();
         let tray_left = tray
             .and_then(window_rect)
@@ -191,7 +191,7 @@ mod sys {
         })
     }
 
-    /// La barra sigue el «modo de Windows» (SystemUsesLightTheme), no el de las apps.
+    /// The taskbar follows the "Windows mode" (SystemUsesLightTheme), not the apps' one.
     pub fn taskbar_is_light() -> bool {
         light_from_value(read_dword(
             w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
@@ -199,11 +199,11 @@ mod sys {
         ))
     }
 
-    /// DPI de la ventana `Shell_TrayWnd` (96 = 100 %). Sin barra, 96.
+    /// DPI of the `Shell_TrayWnd` window (96 = 100 %). Without a taskbar, 96.
     pub fn taskbar_dpi() -> u32 {
-        // GetDpiForWindow depende de la ventana (la barra), no del hilo: sin DpiGuard.
+        // GetDpiForWindow depends on the window (the taskbar), not the thread: no DpiGuard.
         let Some(tb) = tray_hwnd() else { return 96 };
-        // SAFETY: HWND válido.
+        // SAFETY: valid HWND.
         match unsafe { GetDpiForWindow(tb) } {
             0 => 96,
             d => d,
@@ -279,13 +279,13 @@ mod tests {
     fn taskbar_is_light_reads_system_theme() {
         assert!(light_from_value(Some(1)));
         assert!(!light_from_value(Some(0)));
-        assert!(!light_from_value(None)); // sin el valor, Windows usa barra oscura
+        assert!(!light_from_value(None)); // without the value, Windows uses a dark taskbar
     }
 
     #[test]
     fn alignment_value() {
         assert!(aligned_left_from_value(Some(0)));
         assert!(!aligned_left_from_value(Some(1)));
-        assert!(!aligned_left_from_value(None)); // ausente = centrada
+        assert!(!aligned_left_from_value(None)); // absent = centered
     }
 }

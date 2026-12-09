@@ -1,9 +1,9 @@
-//! Lector de batería del HyperX Cloud Flight Wireless (receptor USB 0951:16C4).
+//! Battery reader for the HyperX Cloud Flight Wireless (USB receiver 0951:16C4).
 //!
-//! Protocolo: se escribe 0x21 0xFF 0x05 + ceros (20 bytes) en la colección vendor
-//! usage_page 0xFF53 / usage 0x0303 de la interfaz 3, y responde un informe de
-//! 20 bytes `21 FF 05 <mV alto> <mV bajo> ...`. Los demás informes (volumen, mute,
-//! encendido) llegan sin pedirlos y se ignoran.
+//! Protocol: write 0x21 0xFF 0x05 + zeros (20 bytes) to the vendor collection
+//! usage_page 0xFF53 / usage 0x0303 of interface 3, and it answers with a 20-byte
+//! report `21 FF 05 <mV high> <mV low> ...`. The other reports (volume, mute,
+//! power) arrive unsolicited and are ignored.
 use std::time::{Duration, Instant};
 
 use dsw_core::hid::{HidApi, HidDevice, HidInfo};
@@ -15,12 +15,12 @@ pub const HYPERX_ID: &str = "hyperx-cloud-flight";
 pub const HYPERX_NAME: &str = "HyperX Cloud Flight Wireless";
 
 const PREFIX: [u8; 3] = [0x21, 0xFF, 0x05];
-/// Por encima de este voltaje (mV) los cascos están cargando.
+/// Above this voltage (mV) the headset is charging.
 const CHARGING_ABOVE_MV: u16 = 0x100B; // 4107
 const PLAUSIBLE_MV: std::ops::RangeInclusive<u16> = 2500..=5000;
 
-/// Mientras cargan, el valor del receptor no se corresponde con el de descarga,
-/// así que se recuerda el último porcentaje en descarga.
+/// While charging, the value reported by the receiver does not match the discharge
+/// curve, so the last percentage seen while discharging is remembered.
 #[derive(Debug, Default)]
 pub struct HyperxState {
     last_discharging_percent: Option<u8>,
@@ -43,11 +43,11 @@ fn estimate_percent(mv: u16) -> u8 {
             - 5706.256 * mv
             + 5_452_299.0
     };
-    // Python usa round() (mitad al par).
+    // Python uses round() (half to even).
     pct.round_ties_even().clamp(0.0, 100.0) as u8
 }
 
-/// (porcentaje, cargando), o `None` si el informe no es de batería.
+/// (percent, charging), or `None` if the report is not a battery report.
 pub fn parse_battery_report(data: &[u8]) -> Option<(u8, bool)> {
     if data.len() < 5 || data[..3] != PREFIX {
         return None;
@@ -65,7 +65,7 @@ fn candidates(api: &dyn HidApi) -> Vec<HidInfo> {
         .into_iter()
         .filter(|d| d.interface_number == 3 && d.usage_page >= 0xFF00)
         .collect();
-    // La colección que responde es 0xFF53 / 0x0303: primero (el sort es estable).
+    // The collection that answers is 0xFF53 / 0x0303: it goes first (the sort is stable).
     infos.sort_by_key(|d| if d.usage_page == 0xFF53 { 0 } else { 1 });
     infos
 }
@@ -73,8 +73,8 @@ fn candidates(api: &dyn HidApi) -> Vec<HidInfo> {
 fn ask(api: &dyn HidApi, path: &str, timeout: Duration) -> Option<(u8, bool)> {
     let mut dev: Box<dyn HidDevice> = api.open(path).ok()?;
     dev.write(&request()).ok()?;
-    // El plazo cuenta solo la espera de la respuesta: abrir puede esperar al
-    // bloqueo compartido de hidapi (otro lector) y no debe gastar el tiempo.
+    // The deadline only counts the wait for the answer: opening may wait for the
+    // shared hidapi lock (another reader) and must not eat into the time.
     let deadline = Instant::now() + timeout;
     let mut buf = [0u8; 64];
     loop {
@@ -97,7 +97,7 @@ fn off() -> Reading {
     Reading::off(HYPERX_ID, HYPERX_NAME, Kind::Headset)
 }
 
-/// Consulta los cascos. Nunca falla: cualquier error devuelve "apagado".
+/// Queries the headset. Never fails: any error returns "off".
 pub fn query_hyperx(api: &dyn HidApi, state: &mut HyperxState, timeout_ms: i32) -> Reading {
     let timeout = Duration::from_millis(timeout_ms.max(0) as u64);
     for info in candidates(api) {
@@ -130,13 +130,13 @@ mod system {
 
     use dsw_core::hid::{HidApi, HidDevice, HidInfo};
 
-    /// HID real sobre el crate `hidapi` (contexto único compartido).
+    /// Real HID on top of the `hidapi` crate (single shared context).
     pub struct SystemHid;
 
-    /// Dispositivo abierto. Mientras haya alguno abierto, `enumerate` espera (ver `GATE`).
+    /// Open device. While any is open, `enumerate` waits (see `GATE`).
     struct SysDevice {
         dev: hidapi::HidDevice,
-        /// Cuenta en la puerta (`open`); los de `open_untracked` no.
+        /// Counted in the gate (`open`); those from `open_untracked` are not.
         tracked: bool,
     }
 
@@ -164,23 +164,23 @@ mod system {
         }
     }
 
-    /// Dispositivos abiertos ahora mismo en el proceso. Causa raíz del fallo de
-    /// arranque: `hid_enumerate` abre brevemente TODOS los dispositivos HID para leer
-    /// sus atributos; si otro hilo enumera mientras los cascos tienen una petición en
-    /// vuelo, la respuesta llega con >1 s de retraso o se pierde. Por eso `enumerate`
-    /// espera a que no haya dispositivos abiertos (y mantiene la puerta cerrada
-    /// mientras enumera, para que `open` no empiece a medias).
+    /// Devices currently open in the process. Root cause of the startup failure:
+    /// `hid_enumerate` briefly opens ALL HID devices to read their attributes; if
+    /// another thread enumerates while the headset has a request in flight, the
+    /// answer arrives more than 1 s late or is lost. That is why `enumerate` waits
+    /// until no devices are open (and keeps the gate closed while it enumerates, so
+    /// `open` cannot start halfway through).
     static GATE: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
-    /// Tope de espera (evita bloqueos si un mismo hilo enumera con dispositivos abiertos).
+    /// Wait cap (avoids deadlocks if a single thread enumerates with devices open).
     const GATE_WAIT: Duration = Duration::from_secs(4);
 
-    /// Contexto hidapi único del proceso: los lectores (HyperX, Logitech) corren en
-    /// hilos distintos y así se serializan en vez de competir. Si la creación
-    /// falla no se guarda el fallo: se reintenta en la siguiente llamada.
+    /// Single hidapi context for the process: the readers (HyperX, Logitech) run on
+    /// different threads and this serializes them instead of letting them compete. If
+    /// creation fails the failure is not stored: it is retried on the next call.
     static CONTEXT: Mutex<Option<hidapi::HidApi>> = Mutex::new(None);
 
-    /// Ejecuta `f` con el contexto; el segundo argumento indica que acaba de crearse
-    /// (y por tanto su lista de dispositivos ya está al día).
+    /// Runs `f` with the context; the second argument says it was just created
+    /// (so its device list is already up to date).
     fn with_api<T>(f: impl FnOnce(&mut hidapi::HidApi, bool) -> io::Result<T>) -> io::Result<T> {
         let mut guard = CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
         let fresh = guard.is_none();
@@ -189,7 +189,7 @@ mod system {
         }
         match guard.as_mut() {
             Some(api) => f(api, fresh),
-            None => Err(io::Error::other("hidapi no disponible")),
+            None => Err(io::Error::other("hidapi unavailable")),
         }
     }
 
@@ -225,7 +225,7 @@ mod system {
 
         fn open(&self, path: &str) -> io::Result<Box<dyn HidDevice>> {
             let c = CString::new(path).map_err(io::Error::other)?;
-            // Se cuenta antes de abrir, esperando si hay una enumeración en curso.
+            // It is counted before opening, waiting if an enumeration is in progress.
             *GATE.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
             let dev = with_api(|api, _| api.open_path(&c).map_err(err));
             match dev {
@@ -239,11 +239,11 @@ mod system {
             }
         }
 
-        /// Abre sin contar en la puerta. Para el manejador permanente de la escucha de eventos
-        /// Logitech: si contara, `enumerate` esperaría siempre los 4 s (`GATE_WAIT`). Sí espera
-        /// a que termine una enumeración en curso (el cerrojo de la puerta), pero no se
-        /// registra. Contrapartida aceptada: una enumeración con este manejador abierto puede
-        /// hacer perder algún evento (la lectura de 60 s lo cubre).
+        /// Opens without counting in the gate. For the permanent handle of the Logitech event
+        /// listener: if it counted, `enumerate` would always wait the full 4 s (`GATE_WAIT`). It
+        /// does wait for an enumeration in progress to finish (the gate lock), but it is not
+        /// registered. Accepted trade-off: an enumeration with this handle open may make us
+        /// miss an event (the 60 s read covers it).
         fn open_untracked(&self, path: &str) -> io::Result<Box<dyn HidDevice>> {
             let c = CString::new(path).map_err(io::Error::other)?;
             drop(GATE.0.lock().unwrap_or_else(|e| e.into_inner()));
@@ -343,7 +343,7 @@ mod tests {
         }
         fn read_timeout(&mut self, buf: &mut [u8], _t: i32) -> io::Result<usize> {
             if self.reads.is_empty() {
-                // Evita un bucle ocupado: simula la espera de hidapi.
+                // Avoids a busy loop: simulates hidapi's wait.
                 std::thread::sleep(Duration::from_millis(5));
                 return Ok(0);
             }
@@ -449,7 +449,7 @@ mod tests {
     fn charging_keeps_last_discharging_percent() {
         let mut st = HyperxState::default();
         assert_eq!(query_hyperx(&fake(vec![report(0x0F, 0xC1)]), &mut st, 1000).percent, Some(100));
-        // 3800 mV descargando -> 55 %; luego cargando mantiene 55.
+        // 3800 mV discharging -> 55 %; then charging keeps 55.
         assert_eq!(query_hyperx(&fake(vec![mv(3800)]), &mut st, 1000).percent, Some(55));
         let r = query_hyperx(&fake(vec![report(0x10, 0x3C)]), &mut st, 1000);
         assert!(r.connected && r.charging && r.percent == Some(55));
@@ -487,29 +487,29 @@ mod tests {
         println!("HYPERX REAL: {r:?}");
     }
 
-    /// Un manejador abierto con `open_untracked` no frena `enumerate`; uno normal sí (la
-    /// puerta espera hasta `GATE_WAIT`). Usa cualquier colección HID que se deje abrir (solo
-    /// abre, no lee ni escribe); sin ninguna, el test no comprueba nada.
+    /// A handle opened with `open_untracked` does not hold back `enumerate`; a normal one does
+    /// (the gate waits up to `GATE_WAIT`). Uses any HID collection that can be opened (it only
+    /// opens, never reads or writes); with none, the test checks nothing.
     #[cfg(windows)]
     #[test]
     fn untracked_open_does_not_stall_enumerate() {
         let all = SystemHid.enumerate(0, 0);
         let opened = all.iter().find_map(|i| SystemHid.open_untracked(&i.path).ok().map(|d| (i.clone(), d)));
         let Some((info, dev)) = opened else {
-            println!("sin colecciones HID abribles: test omitido");
+            println!("no openable HID collections: test skipped");
             return;
         };
         let t = Instant::now();
         SystemHid.enumerate(info.vendor_id, info.product_id);
         let free = t.elapsed();
         drop(dev);
-        assert!(free < Duration::from_secs(2), "enumerate esperó {free:?} con un manejador sin contar");
-        let tracked = SystemHid.open(&info.path).expect("abrir con contar");
+        assert!(free < Duration::from_secs(2), "enumerate waited {free:?} with an untracked handle");
+        let tracked = SystemHid.open(&info.path).expect("open with tracking");
         let t = Instant::now();
         SystemHid.enumerate(info.vendor_id, info.product_id);
         let gated = t.elapsed();
         drop(tracked);
-        assert!(gated >= Duration::from_secs(3), "con manejador contado debía esperar la puerta ({gated:?})");
+        assert!(gated >= Duration::from_secs(3), "with a tracked handle it had to wait for the gate ({gated:?})");
     }
 
     #[cfg(windows)]
@@ -529,7 +529,7 @@ mod tests {
         };
         let (t1, t2) = (run(), run());
         let (a, b) = (t1.join().unwrap(), t2.join().unwrap());
-        assert!(!a[0].is_empty(), "no hay cascos conectados");
+        assert!(!a[0].is_empty(), "no headset connected");
         for l in a.iter().chain(b.iter()) {
             assert_eq!(l, &a[0]);
         }
@@ -570,7 +570,7 @@ mod tests {
             fn enumerate(&self, v: u16, p: u16) -> Vec<HidInfo> {
                 log(self.0, format!("enumerate {v:04x}:{p:04x} begin"));
                 let r = SystemHid.enumerate(v, p);
-                log(self.0, format!("enumerate end: {} colecciones", r.len()));
+                log(self.0, format!("enumerate end: {} collections", r.len()));
                 r
             }
             fn open(&self, path: &str) -> io::Result<Box<dyn HidDevice>> {
@@ -582,31 +582,31 @@ mod tests {
         }
     }
 
-    /// Reproduce el arranque de la app: lector "lento" (estilo Logitech) y HyperX a la vez.
-    /// Ejecutar en un proceso nuevo cada vez.
+    /// Reproduces the app startup: a "slow" reader (Logitech style) and HyperX at the same time.
+    /// Run in a fresh process each time.
     #[cfg(windows)]
     #[test]
     #[ignore]
     fn startup_repro() {
         use trace::{log, Traced};
         log("main", "start".into());
-        // Lector lento real de la app: Bluetooth + Logitech (con SystemHid sin trazar).
+        // The app's real slow reader: Bluetooth + Logitech (with untraced SystemHid).
         let slow = std::thread::spawn(|| {
             let t = Instant::now();
             let mode = std::env::var("HX_SLOW").unwrap_or_else(|_| "both".into());
             if mode != "logi" {
                 let bt = dsw_system::bluetooth::read_bt_devices();
-                log("slow ", format!("bluetooth listo: {} lecturas, {} ms", bt.len(), t.elapsed().as_millis()));
+                log("slow ", format!("bluetooth ready: {} readings, {} ms", bt.len(), t.elapsed().as_millis()));
             }
             if mode != "bt" {
                 let mut st = dsw_logitech::LogitechState::default();
                 let lg = dsw_logitech::query_logitech(&Traced("logi "), &mut st);
-                log("slow ", format!("logitech listo: {} lecturas, {} ms", lg.len(), t.elapsed().as_millis()));
+                log("slow ", format!("logitech ready: {} readings, {} ms", lg.len(), t.elapsed().as_millis()));
             }
         });
         let r = query_hyperx(&Traced("hyper"), &mut HyperxState::default(), 1500);
-        log("hyper", format!("RESULTADO {:?} {:?}", r.percent, r.connected));
+        log("hyper", format!("RESULT {:?} {:?}", r.percent, r.connected));
         slow.join().unwrap();
-        assert!(r.connected, "primera lectura HyperX fallida");
+        assert!(r.connected, "first HyperX reading failed");
     }
 }

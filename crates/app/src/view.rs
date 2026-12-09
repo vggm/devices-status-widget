@@ -1,4 +1,4 @@
-//! Todo lo que la aplicación usa de `dsw-view`, en un solo sitio.
+//! Everything the application uses from `dsw-view`, in one place.
 pub use dsw_view::layout::{
     capsule_at, layout, menu_entries, off_reading_for_id, toggle_visible, tooltip_text, Layout, STRIPE_PERIOD_S,
 };

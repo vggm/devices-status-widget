@@ -1,5 +1,5 @@
-//! Win32 puro: instancia única, DPI, aviso desde hilos, procedimiento de ventana, temporizadores,
-//! bucle de mensajes, menú emergente y tooltip.
+//! Plain Win32: single instance, DPI, notification from threads, window procedure, timers,
+//! message loop, popup menu and tooltip.
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -18,7 +18,7 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
+    AppendMenuW, CheckMenuRadioItem, HMENU, MF_BYPOSITION, MF_POPUP, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
     GetMessageW, KillTimer, PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, SetTimer,
     ShowWindow, TrackPopupMenu, TranslateMessage, MA_NOACTIVATE, MF_CHECKED, MF_DISABLED, MF_GRAYED,
     MF_SEPARATOR, MF_STRING, MSG, SW_HIDE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
@@ -28,19 +28,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::menu::{escape_label, MenuItem};
 
-// ---- mensajes y temporizadores ---------------------------------------------------------------
+// ---- messages and timers ---------------------------------------------------------------------
 
-/// Aviso de que el lector lento (Bluetooth + Logitech) ha dejado resultado.
+/// The slow reader (Bluetooth + Logitech) has left a result.
 pub const WM_SLOW_DONE: u32 = WM_APP + 1;
-/// Aviso de que el lector rápido (HyperX) ha dejado resultado.
+/// The fast reader (HyperX) has left a result.
 pub const WM_FAST_DONE: u32 = WM_APP + 2;
 
-/// No exportado por `windows`.
+/// Not exported by `windows`.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
-/// El hilo de "Arrancar con Windows" ha terminado.
+/// The "Start with Windows" thread has finished.
 pub const WM_AUTOSTART_DONE: u32 = WM_APP + 3;
-/// La escucha de eventos Logitech ha dejado una lectura nueva.
+/// The Logitech event listener has left a new reading.
 pub const WM_LOGI_EVENT: u32 = WM_APP + 4;
 
 pub const TIMER_SLOW: usize = 1;
@@ -49,35 +49,35 @@ pub const TIMER_WATCH: usize = 3;
 pub const TIMER_ANIM: usize = 4;
 
 pub const SLOW_INTERVAL_MS: u32 = 60_000;
-/// Los HyperX avisan al instante de apagado/carga y preguntarles cuesta ~0,1 s: se leen a menudo.
+/// HyperX headsets report power-off/charging instantly and querying them costs ~0.1 s: they are read often.
 pub const FAST_INTERVAL_MS: u32 = 5_000;
-/// Primer disparo del temporizador rápido: desfasado medio periodo para que sus ticks (2,5 s + k·5 s)
-/// nunca coincidan con los del lento (múltiplos de 60 s) y no se disputen la puerta de SystemHid.
+/// First firing of the fast timer: offset by half a period so its ticks (2.5 s + k·5 s)
+/// never coincide with the slow one's (multiples of 60 s) and do not contend for the SystemHid gate.
 pub const FAST_PHASE_MS: u32 = 2_500;
-/// Recolocar y volver a incrustar si el Explorador se reinicia.
+/// Reposition and re-embed if Explorer restarts.
 pub const WATCH_INTERVAL_MS: u32 = 1_000;
 pub const ANIM_INTERVAL_MS: u32 = 33;
 
-// ---- instancia única ---------------------------------------------------------------------------
+// ---- single instance ---------------------------------------------------------------------------
 
-pub const MUTEX_NAME: &str = "BateriaBarra_SingleInstance";
+pub const MUTEX_NAME: &str = "DevicesStatusWidget_SingleInstance";
 
-/// Mutex con nombre; se libera al soltarlo.
+/// Named mutex; released on drop.
 pub struct SingleInstance(HANDLE);
 
 impl Drop for SingleInstance {
     fn drop(&mut self) {
-        // SAFETY: el manejador lo creó CreateMutexW y solo se cierra aquí.
+        // SAFETY: the handle was created by CreateMutexW and is only closed here.
         unsafe {
             let _ = CloseHandle(self.0);
         }
     }
 }
 
-/// `Some(guard)` si somos la primera instancia con ese nombre; `None` si ya hay otra (o falla).
+/// `Some(guard)` if we are the first instance with that name; `None` if another exists (or it fails).
 pub fn acquire_single_instance(name: &str) -> Option<SingleInstance> {
     let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: `wide` termina en nulo y vive durante la llamada.
+    // SAFETY: `wide` is NUL-terminated and lives for the duration of the call.
     unsafe {
         let handle = CreateMutexW(None, false, PCWSTR(wide.as_ptr())).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -90,38 +90,38 @@ pub fn acquire_single_instance(name: &str) -> Option<SingleInstance> {
 
 // ---- DPI -----------------------------------------------------------------------------------------
 
-/// Per-Monitor-V2 (debe llamarse antes de crear ventanas).
+/// Per-Monitor-V2 (must be called before creating windows).
 pub fn set_dpi_aware() -> bool {
-    // SAFETY: sin punteros.
+    // SAFETY: no pointers.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_ok() }
 }
 
-// ---- aviso desde otros hilos -----------------------------------------------------------------
+// ---- notification from other threads -----------------------------------------------------------------
 
-/// Closure `Send + Sync` que hace `PostMessage(hwnd, msg)` (el HWND se guarda como entero).
+/// `Send + Sync` closure that does `PostMessage(hwnd, msg)` (the HWND is stored as an integer).
 pub fn post_notifier(hwnd: HWND, msg: u32) -> impl Fn() + Send + Sync + 'static {
     let raw = hwnd.0 as isize;
     move || {
-        // SAFETY: si la ventana ya no existe, PostMessage falla sin más.
+        // SAFETY: if the window no longer exists, PostMessage simply fails.
         unsafe {
             let _ = PostMessageW(Some(HWND(raw as *mut _)), msg, WPARAM(0), LPARAM(0));
         }
     }
 }
 
-// ---- procedimiento de ventana ------------------------------------------------------------------
+// ---- window procedure ------------------------------------------------------------------
 
-/// Lo que la aplicación implementa; se llama siempre en el hilo de la ventana.
-/// Los métodos toman `&self` (la implementación usa `RefCell`) porque un menú modal vuelve a
-/// entrar en el procedimiento de ventana mientras `on_context_menu` sigue en la pila.
+/// What the application implements; always called on the window thread.
+/// The methods take `&self` (the implementation uses `RefCell`) because a modal menu re-enters
+/// the window procedure while `on_context_menu` is still on the stack.
 pub trait Handler {
     fn on_timer(&self, _id: usize) {}
     /// `WM_SLOW_DONE` / `WM_FAST_DONE`.
     fn on_message(&self, _msg: u32) {}
-    /// Coordenadas de cliente en píxeles físicos.
+    /// Client coordinates in physical pixels.
     fn on_mouse_move(&self, _x: i32, _y: i32) {}
     fn on_mouse_leave(&self) {}
-    /// Coordenadas de pantalla.
+    /// Screen coordinates.
     fn on_context_menu(&self, _x: i32, _y: i32) {}
 }
 
@@ -144,10 +144,10 @@ fn hiword_i(l: isize) -> i32 {
     i32::from((l >> 16) as u16 as i16)
 }
 
-/// Pasar a `dsw_shell::window::create_layered_window(class, Some(host::wndproc))`.
+/// Pass to `dsw_shell::window::create_layered_window(class, Some(host::wndproc))`.
 ///
 /// # Safety
-/// Es un procedimiento de ventana: solo lo invoca Windows con argumentos válidos.
+/// This is a window procedure: only Windows calls it, with valid arguments.
 pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER => {
@@ -163,7 +163,7 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            // Pide WM_MOUSELEAVE para ocultar el tooltip al salir.
+            // Requests WM_MOUSELEAVE to hide the tooltip on leave.
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                 dwFlags: TME_LEAVE,
@@ -190,20 +190,20 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             }
             LRESULT(0)
         }
-        // Un clic no debe activar la ventana ni robar el foco a la barra.
+        // A click must not activate the window or steal focus from the taskbar.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        // WM_DESTROY no sale de la app: la ventana de dibujo muere con el Explorador y se recrea.
+        // WM_DESTROY does not quit the app: the drawing window dies with Explorer and is recreated.
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
-/// Ventana solo de mensajes (nunca se recrea): recibe temporizadores y avisos de los hilos, aunque
-/// la ventana de dibujo muera con el Explorador.
+/// Message-only window (never recreated): receives timers and thread notifications even if
+/// the drawing window dies with Explorer.
 pub fn create_message_window(class_name: &str) -> windows::core::Result<HWND> {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{RegisterClassW, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW};
     let name = wide(class_name);
-    // SAFETY: `name` vive durante las llamadas.
+    // SAFETY: `name` lives for the duration of the calls.
     unsafe {
         let hinst = GetModuleHandleW(None)?;
         let wc = WNDCLASSW {
@@ -212,7 +212,7 @@ pub fn create_message_window(class_name: &str) -> windows::core::Result<HWND> {
             lpszClassName: PCWSTR(name.as_ptr()),
             ..Default::default()
         };
-        RegisterClassW(&wc); // si ya existe, se reutiliza
+        RegisterClassW(&wc); // if it already exists, it is reused
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             PCWSTR(name.as_ptr()),
@@ -230,26 +230,26 @@ pub fn create_message_window(class_name: &str) -> windows::core::Result<HWND> {
     }
 }
 
-// ---- temporizadores y bucle --------------------------------------------------------------------
+// ---- timers and loop --------------------------------------------------------------------
 
 pub fn set_timer(hwnd: HWND, id: usize, ms: u32) {
-    // SAFETY: temporizador de ventana sin función de retorno (llega como WM_TIMER).
+    // SAFETY: window timer without a callback (arrives as WM_TIMER).
     unsafe {
         SetTimer(Some(hwnd), id, ms, None);
     }
 }
 
 pub fn kill_timer(hwnd: HWND, id: usize) {
-    // SAFETY: ver set_timer.
+    // SAFETY: see set_timer.
     unsafe {
         let _ = KillTimer(Some(hwnd), id);
     }
 }
 
-/// Bucle de mensajes hasta `PostQuitMessage`. Devuelve el código de salida.
+/// Message loop until `PostQuitMessage`. Returns the exit code.
 pub fn run_message_loop() -> i32 {
     let mut msg = MSG::default();
-    // SAFETY: bucle estándar; GetMessageW devuelve 0 en WM_QUIT y -1 en error.
+    // SAFETY: standard loop; GetMessageW returns 0 on WM_QUIT and -1 on error.
     unsafe {
         loop {
             let r = GetMessageW(&mut msg, None, 0, 0).0;
@@ -266,47 +266,67 @@ pub fn run_message_loop() -> i32 {
 }
 
 pub fn quit() {
-    // SAFETY: sin punteros.
+    // SAFETY: no pointers.
     unsafe { PostQuitMessage(0) }
 }
 
 pub fn destroy_window(hwnd: HWND) {
-    // SAFETY: solo desde el hilo que la creó.
+    // SAFETY: only from the thread that created it.
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
 }
 
-// ---- menú emergente ----------------------------------------------------------------------------
+// ---- popup menu ----------------------------------------------------------------------------
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Muestra el menú en `(x, y)` de pantalla y devuelve el comando elegido (`None` si se cerró).
-pub fn show_menu(hwnd: HWND, x: i32, y: i32, items: &[MenuItem]) -> Option<u32> {
-    // SAFETY: los textos viven hasta después de AppendMenuW (que los copia); el menú se destruye al final.
-    unsafe {
-        let menu = CreatePopupMenu().ok()?;
-        for it in items {
-            match it {
-                MenuItem::Separator => {
-                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+/// Appends `items` to `menu`; submenus are created recursively (Windows destroys them with the parent).
+///
+/// # Safety
+/// `menu` must be a valid menu handle.
+unsafe fn append_items(menu: HMENU, items: &[MenuItem]) {
+    for (pos, it) in items.iter().enumerate() {
+        match it {
+            MenuItem::Separator => {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            }
+            MenuItem::Item { cmd, label, checked, enabled, radio } => {
+                let mut flags = MF_STRING;
+                if *checked && !*radio {
+                    flags |= MF_CHECKED;
                 }
-                MenuItem::Item { cmd, label, checked, enabled } => {
-                    let mut flags = MF_STRING;
-                    if *checked {
-                        flags |= MF_CHECKED;
-                    }
-                    if !*enabled {
-                        flags |= MF_DISABLED | MF_GRAYED;
-                    }
+                if !*enabled {
+                    flags |= MF_DISABLED | MF_GRAYED;
+                }
+                let text = wide(&escape_label(label));
+                let _ = AppendMenuW(menu, flags, *cmd as usize, PCWSTR(text.as_ptr()));
+                if *checked && *radio {
+                    // Radio bullet instead of a check mark.
+                    let pos = pos as u32;
+                    let _ = CheckMenuRadioItem(menu, pos, pos, pos, MF_BYPOSITION.0);
+                }
+            }
+            MenuItem::Submenu { label, items } => {
+                if let Ok(sub) = CreatePopupMenu() {
+                    append_items(sub, items);
                     let text = wide(&escape_label(label));
-                    let _ = AppendMenuW(menu, flags, *cmd as usize, PCWSTR(text.as_ptr()));
+                    let _ = AppendMenuW(menu, MF_POPUP | MF_STRING, sub.0 as usize, PCWSTR(text.as_ptr()));
                 }
             }
         }
-        // Necesario para que el menú se cierre al hacer clic fuera.
+    }
+}
+
+/// Shows the menu at screen `(x, y)` and returns the chosen command (`None` if it was dismissed).
+pub fn show_menu(hwnd: HWND, x: i32, y: i32, items: &[MenuItem]) -> Option<u32> {
+    // SAFETY: the texts live until after AppendMenuW (which copies them); the menu (and its submenus) is destroyed at the end.
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        append_items(menu, items);
+        // Needed so the menu closes when clicking outside.
         let _ = SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(
             menu,
@@ -329,7 +349,7 @@ pub fn show_menu(hwnd: HWND, x: i32, y: i32, items: &[MenuItem]) -> Option<u32> 
 
 // ---- tooltip -----------------------------------------------------------------------------------
 
-/// Control de tooltip "de seguimiento": lo colocamos y mostramos a mano, con texto de varias líneas.
+/// "Tracking" tooltip control: we position and show it by hand, with multi-line text.
 pub struct Tooltip {
     hwnd: HWND,
     owner: HWND,
@@ -340,7 +360,7 @@ const TIP_ID: usize = 1;
 
 impl Tooltip {
     pub fn new(owner: HWND) -> Option<Tooltip> {
-        // SAFETY: crea un control estándar; la TOOLINFO solo se lee durante la llamada.
+        // SAFETY: creates a standard control; the TOOLINFO is only read during the call.
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST,
@@ -380,14 +400,14 @@ impl Tooltip {
         }
     }
 
-    /// Muestra `text` (líneas separadas por `\n`) cerca de `(x, y)` de pantalla.
+    /// Shows `text` (lines separated by `\n`) near screen `(x, y)`.
     pub fn show(&mut self, text: &str, x: i32, y: i32) {
         let mut buf = wide(text);
-        // SAFETY: `buf` vive durante las llamadas; el control copia el texto.
+        // SAFETY: `buf` lives for the duration of the calls; the control copies the text.
         unsafe {
             let mut ti = self.info(PWSTR(buf.as_mut_ptr()));
             SendMessageW(self.hwnd, TTM_UPDATETIPTEXTW, Some(WPARAM(0)), Some(LPARAM(&mut ti as *mut _ as isize)));
-            // Tamaño real (tras actualizar el texto) para colocarlo dentro del monitor.
+            // Real size (after updating the text) to place it inside the monitor.
             let sz = SendMessageW(self.hwnd, TTM_GETBUBBLESIZE, Some(WPARAM(0)), Some(LPARAM(&mut ti as *mut _ as isize))).0;
             let (w, h) = (loword_i(sz), hiword_i(sz));
             let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
@@ -405,13 +425,13 @@ impl Tooltip {
         self.active = true;
     }
 
-    /// Cambia el texto del tooltip visible sin moverlo.
+    /// Changes the text of the visible tooltip without moving it.
     pub fn set_text(&mut self, text: &str) {
         if !self.active {
             return;
         }
         let mut buf = wide(text);
-        // SAFETY: `buf` vive durante la llamada; el control copia el texto.
+        // SAFETY: `buf` lives for the duration of the call; the control copies the text.
         unsafe {
             let mut ti = self.info(PWSTR(buf.as_mut_ptr()));
             SendMessageW(self.hwnd, TTM_UPDATETIPTEXTW, Some(WPARAM(0)), Some(LPARAM(&mut ti as *mut _ as isize)));
@@ -422,7 +442,7 @@ impl Tooltip {
         if !self.active {
             return;
         }
-        // SAFETY: ver show.
+        // SAFETY: see show.
         unsafe {
             let mut ti = self.info(PWSTR::null());
             SendMessageW(self.hwnd, TTM_TRACKACTIVATE, Some(WPARAM(0)), Some(LPARAM(&mut ti as *mut _ as isize)));
@@ -433,7 +453,7 @@ impl Tooltip {
 
 impl Drop for Tooltip {
     fn drop(&mut self) {
-        // SAFETY: el control lo creamos nosotros.
+        // SAFETY: we created the control ourselves.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             let _ = DestroyWindow(self.hwnd);
@@ -451,14 +471,14 @@ mod tests {
 
     #[test]
     fn fast_and_slow_timers_never_coincide() {
-        // Ticks rápidos: FAST_PHASE + k*FAST_INTERVAL; lentos: j*SLOW_INTERVAL (j >= 1).
+        // Fast ticks: FAST_PHASE + k*FAST_INTERVAL; slow: j*SLOW_INTERVAL (j >= 1).
         let slow_period = SLOW_INTERVAL_MS as u64;
         let mut t = FAST_PHASE_MS as u64;
         while t < 10 * slow_period {
-            assert_ne!(t % slow_period, 0, "coinciden en {t} ms");
+            assert_ne!(t % slow_period, 0, "they coincide at {t} ms");
             t += FAST_INTERVAL_MS as u64;
         }
-        // Y quedan lejos (>= 2 s) de cada tick lento.
+        // And they stay far (>= 2 s) from every slow tick.
         let d = (FAST_PHASE_MS as u64) % (FAST_INTERVAL_MS as u64);
         assert!(d >= 2_000 && FAST_INTERVAL_MS as u64 - d >= 2_000);
     }
@@ -485,7 +505,7 @@ mod tests {
     }
 
     fn message_window() -> HWND {
-        create_message_window("BateriaBarraTestHost").expect("ventana de mensajes")
+        create_message_window("DevicesStatusWidgetTestHost").expect("message window")
     }
 
     fn pump_until(mut done: impl FnMut() -> bool, timeout: Duration) {
@@ -503,8 +523,8 @@ mod tests {
     }
 
     #[test]
-    fn mutex_unico_por_nombre() {
-        let name = "BateriaBarra_SingleInstance_Test";
+    fn mutex_is_unique_per_name() {
+        let name = "DevicesStatusWidget_SingleInstance_Test";
         let first = acquire_single_instance(name);
         assert!(first.is_some());
         assert!(acquire_single_instance(name).is_none());
@@ -514,18 +534,18 @@ mod tests {
 
     #[test]
     fn dpi_per_monitor_v2() {
-        // Puede fallar si el proceso ya tenía contexto (manifiesto): ambos casos son válidos,
-        // solo se comprueba que no entra en pánico.
+        // May fail if the process already had a context (manifest): both outcomes are valid,
+        // it only checks that it does not panic.
         let _ = set_dpi_aware();
     }
 
     #[test]
-    fn timers_y_avisos_de_lector_llegan_al_hilo_de_la_ventana() {
+    fn timers_and_reader_notifications_reach_the_window_thread() {
         let probe = Rc::new(Probe::default());
         set_handler(probe.clone());
         let hwnd = message_window();
         set_timer(hwnd, TIMER_ANIM, ANIM_INTERVAL_MS);
-        let slow = Reader::new("lento", || 5u32, |v| v.to_string(), post_notifier(hwnd, WM_SLOW_DONE));
+        let slow = Reader::new("slow", || 5u32, |v| v.to_string(), post_notifier(hwnd, WM_SLOW_DONE));
         let fast = Reader::new("hyperx", || 6u32, |v| v.to_string(), post_notifier(hwnd, WM_FAST_DONE));
         assert!(slow.start());
         assert!(fast.start());
@@ -541,10 +561,10 @@ mod tests {
     }
 
     #[test]
-    fn tooltip_se_crea_muestra_y_oculta() {
+    fn tooltip_is_created_shown_and_hidden() {
         let hwnd = message_window();
         let mut tip = Tooltip::new(hwnd).expect("tooltip");
-        tip.show("Ratón\n80 % · sin cargar\nLeído hace 3 s", 500, 500);
+        tip.show("Mouse\n80 % · not charging\nRead 3 s ago", 500, 500);
         tip.hide();
         drop(tip);
         destroy_window(hwnd);
