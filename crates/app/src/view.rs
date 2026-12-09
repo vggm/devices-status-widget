@@ -1,0 +1,6 @@
+//! Todo lo que la aplicación usa de `dsw-view`, en un solo sitio.
+pub use dsw_view::layout::{
+    capsule_at, layout, menu_entries, off_reading_for_id, toggle_visible, tooltip_text, Layout, STRIPE_PERIOD_S,
+};
+pub use dsw_view::palette_for;
+pub use dsw_view::render::{animations_enabled, Renderer};

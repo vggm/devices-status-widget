@@ -1,0 +1,14 @@
+[package]
+name = "dsw-hyperx"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dsw-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+hidapi.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+dsw-system.workspace = true
+dsw-logitech.workspace = true

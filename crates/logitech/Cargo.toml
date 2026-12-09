@@ -1,0 +1,11 @@
+[package]
+name = "dsw-logitech"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dsw-core.workspace = true
+
+
+[target.'cfg(windows)'.dev-dependencies]
+dsw-hyperx.workspace = true

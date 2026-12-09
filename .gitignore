@@ -1,0 +1,4 @@
+/target/
+/dist/
+# Old Python prototype and working notes (kept locally, not part of the project)
+/legacy/

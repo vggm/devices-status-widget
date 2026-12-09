@@ -1,0 +1,612 @@
+//! Lector de batería del HyperX Cloud Flight Wireless (receptor USB 0951:16C4).
+//!
+//! Protocolo: se escribe 0x21 0xFF 0x05 + ceros (20 bytes) en la colección vendor
+//! usage_page 0xFF53 / usage 0x0303 de la interfaz 3, y responde un informe de
+//! 20 bytes `21 FF 05 <mV alto> <mV bajo> ...`. Los demás informes (volumen, mute,
+//! encendido) llegan sin pedirlos y se ignoran.
+use std::time::{Duration, Instant};
+
+use dsw_core::hid::{HidApi, HidDevice, HidInfo};
+use dsw_core::{Kind, Reading};
+
+pub const VID: u16 = 0x0951;
+pub const PID: u16 = 0x16C4;
+pub const HYPERX_ID: &str = "hyperx-cloud-flight";
+pub const HYPERX_NAME: &str = "HyperX Cloud Flight Wireless";
+
+const PREFIX: [u8; 3] = [0x21, 0xFF, 0x05];
+/// Por encima de este voltaje (mV) los cascos están cargando.
+const CHARGING_ABOVE_MV: u16 = 0x100B; // 4107
+const PLAUSIBLE_MV: std::ops::RangeInclusive<u16> = 2500..=5000;
+
+/// Mientras cargan, el valor del receptor no se corresponde con el de descarga,
+/// así que se recuerda el último porcentaje en descarga.
+#[derive(Debug, Default)]
+pub struct HyperxState {
+    last_discharging_percent: Option<u8>,
+}
+
+fn request() -> [u8; 20] {
+    let mut r = [0u8; 20];
+    r[..3].copy_from_slice(&PREFIX);
+    r
+}
+
+fn estimate_percent(mv: u16) -> u8 {
+    let mv = f64::from(mv);
+    let pct = if mv <= 3648.0 {
+        0.00125 * mv
+    } else if mv > 3975.0 {
+        100.0
+    } else {
+        0.000_000_025_475_05 * mv.powi(4) - 0.000_390_029_9 * mv.powi(3) + 2.238_321 * mv.powi(2)
+            - 5706.256 * mv
+            + 5_452_299.0
+    };
+    // Python usa round() (mitad al par).
+    pct.round_ties_even().clamp(0.0, 100.0) as u8
+}
+
+/// (porcentaje, cargando), o `None` si el informe no es de batería.
+pub fn parse_battery_report(data: &[u8]) -> Option<(u8, bool)> {
+    if data.len() < 5 || data[..3] != PREFIX {
+        return None;
+    }
+    let mv = (u16::from(data[3]) << 8) | u16::from(data[4]);
+    if !PLAUSIBLE_MV.contains(&mv) {
+        return None;
+    }
+    Some((estimate_percent(mv), mv > CHARGING_ABOVE_MV))
+}
+
+fn candidates(api: &dyn HidApi) -> Vec<HidInfo> {
+    let mut infos: Vec<HidInfo> = api
+        .enumerate(VID, PID)
+        .into_iter()
+        .filter(|d| d.interface_number == 3 && d.usage_page >= 0xFF00)
+        .collect();
+    // La colección que responde es 0xFF53 / 0x0303: primero (el sort es estable).
+    infos.sort_by_key(|d| if d.usage_page == 0xFF53 { 0 } else { 1 });
+    infos
+}
+
+fn ask(api: &dyn HidApi, path: &str, timeout: Duration) -> Option<(u8, bool)> {
+    let mut dev: Box<dyn HidDevice> = api.open(path).ok()?;
+    dev.write(&request()).ok()?;
+    // El plazo cuenta solo la espera de la respuesta: abrir puede esperar al
+    // bloqueo compartido de hidapi (otro lector) y no debe gastar el tiempo.
+    let deadline = Instant::now() + timeout;
+    let mut buf = [0u8; 64];
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let remaining_ms = deadline.duration_since(now).as_millis().max(1) as i32;
+        let n = dev.read_timeout(&mut buf, remaining_ms.min(500)).ok()?;
+        if n == 0 {
+            continue;
+        }
+        if let Some(parsed) = parse_battery_report(&buf[..n.min(buf.len())]) {
+            return Some(parsed);
+        }
+    }
+}
+
+fn off() -> Reading {
+    Reading::off(HYPERX_ID, HYPERX_NAME, Kind::Headset)
+}
+
+/// Consulta los cascos. Nunca falla: cualquier error devuelve "apagado".
+pub fn query_hyperx(api: &dyn HidApi, state: &mut HyperxState, timeout_ms: i32) -> Reading {
+    let timeout = Duration::from_millis(timeout_ms.max(0) as u64);
+    for info in candidates(api) {
+        if let Some((mut percent, charging)) = ask(api, &info.path, timeout) {
+            match (charging, state.last_discharging_percent) {
+                (true, Some(last)) => percent = last,
+                (false, _) => state.last_discharging_percent = Some(percent),
+                _ => {}
+            }
+            return Reading {
+                id: HYPERX_ID.into(),
+                name: HYPERX_NAME.into(),
+                kind: Kind::Headset,
+                percent: Some(percent),
+                charging,
+                connected: true,
+                read_at: std::time::SystemTime::now(),
+            };
+        }
+    }
+    off()
+}
+
+#[cfg(windows)]
+mod system {
+    use std::ffi::CString;
+    use std::io;
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    use dsw_core::hid::{HidApi, HidDevice, HidInfo};
+
+    /// HID real sobre el crate `hidapi` (contexto único compartido).
+    pub struct SystemHid;
+
+    /// Dispositivo abierto. Mientras haya alguno abierto, `enumerate` espera (ver `GATE`).
+    struct SysDevice {
+        dev: hidapi::HidDevice,
+        /// Cuenta en la puerta (`open`); los de `open_untracked` no.
+        tracked: bool,
+    }
+
+    fn err(e: hidapi::HidError) -> io::Error {
+        io::Error::other(e.to_string())
+    }
+
+    impl HidDevice for SysDevice {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.dev.write(data).map_err(err)
+        }
+        fn read_timeout(&mut self, buf: &mut [u8], timeout_ms: i32) -> io::Result<usize> {
+            self.dev.read_timeout(buf, timeout_ms).map_err(err)
+        }
+    }
+
+    impl Drop for SysDevice {
+        fn drop(&mut self) {
+            if !self.tracked {
+                return;
+            }
+            let mut n = GATE.0.lock().unwrap_or_else(|e| e.into_inner());
+            *n = n.saturating_sub(1);
+            GATE.1.notify_all();
+        }
+    }
+
+    /// Dispositivos abiertos ahora mismo en el proceso. Causa raíz del fallo de
+    /// arranque: `hid_enumerate` abre brevemente TODOS los dispositivos HID para leer
+    /// sus atributos; si otro hilo enumera mientras los cascos tienen una petición en
+    /// vuelo, la respuesta llega con >1 s de retraso o se pierde. Por eso `enumerate`
+    /// espera a que no haya dispositivos abiertos (y mantiene la puerta cerrada
+    /// mientras enumera, para que `open` no empiece a medias).
+    static GATE: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+    /// Tope de espera (evita bloqueos si un mismo hilo enumera con dispositivos abiertos).
+    const GATE_WAIT: Duration = Duration::from_secs(4);
+
+    /// Contexto hidapi único del proceso: los lectores (HyperX, Logitech) corren en
+    /// hilos distintos y así se serializan en vez de competir. Si la creación
+    /// falla no se guarda el fallo: se reintenta en la siguiente llamada.
+    static CONTEXT: Mutex<Option<hidapi::HidApi>> = Mutex::new(None);
+
+    /// Ejecuta `f` con el contexto; el segundo argumento indica que acaba de crearse
+    /// (y por tanto su lista de dispositivos ya está al día).
+    fn with_api<T>(f: impl FnOnce(&mut hidapi::HidApi, bool) -> io::Result<T>) -> io::Result<T> {
+        let mut guard = CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = guard.is_none();
+        if fresh {
+            *guard = Some(hidapi::HidApi::new().map_err(err)?);
+        }
+        match guard.as_mut() {
+            Some(api) => f(api, fresh),
+            None => Err(io::Error::other("hidapi no disponible")),
+        }
+    }
+
+    impl HidApi for SystemHid {
+        fn enumerate(&self, vendor_id: u16, product_id: u16) -> Vec<HidInfo> {
+            let (lock, cv) = &GATE;
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (_gate, _) = cv
+                .wait_timeout_while(guard, GATE_WAIT, |n| *n > 0)
+                .unwrap_or_else(|e| e.into_inner());
+            let res = with_api(|api, fresh| {
+                if !fresh {
+                    api.refresh_devices().map_err(err)?;
+                }
+                Ok(api
+                    .device_list()
+                    .filter(|d| {
+                        (vendor_id == 0 || d.vendor_id() == vendor_id)
+                            && (product_id == 0 || d.product_id() == product_id)
+                    })
+                    .map(|d| HidInfo {
+                        path: d.path().to_string_lossy().into_owned(),
+                        vendor_id: d.vendor_id(),
+                        product_id: d.product_id(),
+                        usage_page: d.usage_page(),
+                        usage: d.usage(),
+                        interface_number: d.interface_number(),
+                    })
+                    .collect())
+            });
+            res.unwrap_or_default()
+        }
+
+        fn open(&self, path: &str) -> io::Result<Box<dyn HidDevice>> {
+            let c = CString::new(path).map_err(io::Error::other)?;
+            // Se cuenta antes de abrir, esperando si hay una enumeración en curso.
+            *GATE.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+            let dev = with_api(|api, _| api.open_path(&c).map_err(err));
+            match dev {
+                Ok(d) => Ok(Box::new(SysDevice { dev: d, tracked: true }) as Box<dyn HidDevice>),
+                Err(e) => {
+                    let mut n = GATE.0.lock().unwrap_or_else(|e| e.into_inner());
+                    *n = n.saturating_sub(1);
+                    GATE.1.notify_all();
+                    Err(e)
+                }
+            }
+        }
+
+        /// Abre sin contar en la puerta. Para el manejador permanente de la escucha de eventos
+        /// Logitech: si contara, `enumerate` esperaría siempre los 4 s (`GATE_WAIT`). Sí espera
+        /// a que termine una enumeración en curso (el cerrojo de la puerta), pero no se
+        /// registra. Contrapartida aceptada: una enumeración con este manejador abierto puede
+        /// hacer perder algún evento (la lectura de 60 s lo cubre).
+        fn open_untracked(&self, path: &str) -> io::Result<Box<dyn HidDevice>> {
+            let c = CString::new(path).map_err(io::Error::other)?;
+            drop(GATE.0.lock().unwrap_or_else(|e| e.into_inner()));
+            let d = with_api(|api, _| api.open_path(&c).map_err(err))?;
+            Ok(Box::new(SysDevice { dev: d, tracked: false }) as Box<dyn HidDevice>)
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use system::SystemHid;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::io;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    fn report(state: u8, value: u8) -> Vec<u8> {
+        let mut v = vec![0x21, 0xFF, 0x05, state, value];
+        v.extend([0u8; 15]);
+        v
+    }
+
+    fn mv(m: u16) -> Vec<u8> {
+        report((m >> 8) as u8, (m & 0xFF) as u8)
+    }
+
+    #[test]
+    fn parse_observed_on() {
+        assert_eq!(parse_battery_report(&report(0x0F, 0xBE)), Some((100, false)));
+    }
+
+    #[test]
+    fn parse_voltage_curve() {
+        assert_eq!(parse_battery_report(&mv(3975)), Some((100, false)));
+        assert_eq!(parse_battery_report(&mv(3950)), Some((93, false)));
+        assert_eq!(parse_battery_report(&mv(3800)), Some((55, false)));
+        assert_eq!(parse_battery_report(&mv(3750)), Some((36, false)));
+        assert_eq!(parse_battery_report(&mv(3700)), Some((16, false)));
+        assert_eq!(parse_battery_report(&mv(4030)), Some((100, false)));
+    }
+
+    #[test]
+    fn parse_very_low_is_still_a_reading_not_off() {
+        assert_eq!(parse_battery_report(&mv(3500)), Some((4, false)));
+    }
+
+    #[test]
+    fn parse_charging_threshold() {
+        assert_eq!(parse_battery_report(&mv(4107)), Some((100, false)));
+        assert!(parse_battery_report(&mv(4108)).unwrap().1);
+    }
+
+    #[test]
+    fn parse_ignores_other_reports() {
+        assert_eq!(parse_battery_report(&[0x65, 0x04]), None);
+        assert_eq!(parse_battery_report(&[]), None);
+        assert_eq!(parse_battery_report(&report(0x42, 5)), None);
+    }
+
+    #[test]
+    fn parse_real_charging_capture() {
+        let mut d = vec![0x21, 0xFF, 0x05, 0x10, 0x3C];
+        d.extend([0u8; 15]);
+        let r = parse_battery_report(&d).unwrap();
+        assert!(r.1);
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        infos: Vec<HidInfo>,
+        reads: Mutex<VecDeque<Vec<u8>>>,
+        fail_open: bool,
+        closed: Arc<AtomicUsize>,
+    }
+
+    struct FakeDev {
+        reads: Vec<Vec<u8>>,
+        closed: Arc<AtomicUsize>,
+    }
+
+    impl Drop for FakeDev {
+        fn drop(&mut self) {
+            self.closed.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl HidDevice for FakeDev {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            let mut exp = vec![0x21, 0xFF, 0x05];
+            exp.extend([0u8; 17]);
+            assert_eq!(data, exp.as_slice());
+            Ok(data.len())
+        }
+        fn read_timeout(&mut self, buf: &mut [u8], _t: i32) -> io::Result<usize> {
+            if self.reads.is_empty() {
+                // Evita un bucle ocupado: simula la espera de hidapi.
+                std::thread::sleep(Duration::from_millis(5));
+                return Ok(0);
+            }
+            let d = self.reads.remove(0);
+            buf[..d.len()].copy_from_slice(&d);
+            Ok(d.len())
+        }
+    }
+
+    impl HidApi for Fake {
+        fn enumerate(&self, _v: u16, _p: u16) -> Vec<HidInfo> {
+            self.infos.clone()
+        }
+        fn open(&self, _path: &str) -> io::Result<Box<dyn HidDevice>> {
+            if self.fail_open {
+                return Err(io::Error::other("busy"));
+            }
+            let reads = self.reads.lock().unwrap().drain(..).collect();
+            Ok(Box::new(FakeDev { reads, closed: self.closed.clone() }))
+        }
+    }
+
+    fn info() -> HidInfo {
+        HidInfo {
+            path: "x".into(),
+            vendor_id: VID,
+            product_id: PID,
+            usage_page: 0xFF53,
+            usage: 0x0303,
+            interface_number: 3,
+        }
+    }
+
+    #[test]
+    fn slow_open_does_not_eat_the_timeout() {
+        struct Slow(Fake);
+        impl HidApi for Slow {
+            fn enumerate(&self, v: u16, p: u16) -> Vec<HidInfo> {
+                self.0.enumerate(v, p)
+            }
+            fn open(&self, path: &str) -> io::Result<Box<dyn HidDevice>> {
+                std::thread::sleep(Duration::from_millis(400));
+                self.0.open(path)
+            }
+        }
+        let api = Slow(fake(vec![report(0x0F, 0xCC)]));
+        let r = query_hyperx(&api, &mut HyperxState::default(), 200);
+        assert!(r.connected && r.percent == Some(100));
+    }
+
+    fn fake(reads: Vec<Vec<u8>>) -> Fake {
+        Fake { infos: vec![info()], reads: Mutex::new(reads.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn query_no_device() {
+        let api = Fake::default();
+        let r = query_hyperx(&api, &mut HyperxState::default(), 100);
+        assert!(!r.connected && r.percent.is_none());
+        assert_eq!(r.id, "hyperx-cloud-flight");
+        assert_eq!(r.kind, Kind::Headset);
+    }
+
+    #[test]
+    fn query_no_answer() {
+        let api = fake(vec![]);
+        let r = query_hyperx(&api, &mut HyperxState::default(), 300);
+        assert!(!r.connected && r.percent.is_none());
+        assert!(api.closed.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn query_open_fails() {
+        let api = Fake { fail_open: true, ..fake(vec![]) };
+        let r = query_hyperx(&api, &mut HyperxState::default(), 100);
+        assert!(!r.connected && r.percent.is_none());
+    }
+
+    #[test]
+    fn query_wrong_interface_ignored() {
+        let mut i = info();
+        i.interface_number = 0;
+        let api = Fake { infos: vec![i], ..Default::default() };
+        assert!(!query_hyperx(&api, &mut HyperxState::default(), 100).connected);
+    }
+
+    #[test]
+    fn query_skips_unsolicited_reports() {
+        let api = fake(vec![vec![0x65, 0x04], vec![0x64, 0x01], report(0x0F, 0xCC)]);
+        let r = query_hyperx(&api, &mut HyperxState::default(), 1000);
+        assert!(r.connected && r.percent == Some(100) && !r.charging);
+        assert_eq!(api.closed.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn query_charging() {
+        let api = fake(vec![report(0x10, 0x20)]);
+        let r = query_hyperx(&api, &mut HyperxState::default(), 1000);
+        assert!(r.connected && r.percent == Some(100) && r.charging);
+    }
+
+    #[test]
+    fn charging_keeps_last_discharging_percent() {
+        let mut st = HyperxState::default();
+        assert_eq!(query_hyperx(&fake(vec![report(0x0F, 0xC1)]), &mut st, 1000).percent, Some(100));
+        // 3800 mV descargando -> 55 %; luego cargando mantiene 55.
+        assert_eq!(query_hyperx(&fake(vec![mv(3800)]), &mut st, 1000).percent, Some(55));
+        let r = query_hyperx(&fake(vec![report(0x10, 0x3C)]), &mut st, 1000);
+        assert!(r.connected && r.charging && r.percent == Some(55));
+    }
+
+    #[test]
+    fn device_dies_mid_read() {
+        struct Dying;
+        impl HidDevice for Dying {
+            fn write(&mut self, d: &[u8]) -> io::Result<usize> {
+                Ok(d.len())
+            }
+            fn read_timeout(&mut self, _b: &mut [u8], _t: i32) -> io::Result<usize> {
+                Err(io::Error::other("gone"))
+            }
+        }
+        struct A;
+        impl HidApi for A {
+            fn enumerate(&self, _: u16, _: u16) -> Vec<HidInfo> {
+                vec![info()]
+            }
+            fn open(&self, _: &str) -> io::Result<Box<dyn HidDevice>> {
+                Ok(Box::new(Dying))
+            }
+        }
+        let r = query_hyperx(&A, &mut HyperxState::default(), 1000);
+        assert!(!r.connected && r.percent.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn real_headset() {
+        let r = query_hyperx(&SystemHid, &mut HyperxState::default(), 1500);
+        println!("HYPERX REAL: {r:?}");
+    }
+
+    /// Un manejador abierto con `open_untracked` no frena `enumerate`; uno normal sí (la
+    /// puerta espera hasta `GATE_WAIT`). Usa cualquier colección HID que se deje abrir (solo
+    /// abre, no lee ni escribe); sin ninguna, el test no comprueba nada.
+    #[cfg(windows)]
+    #[test]
+    fn untracked_open_does_not_stall_enumerate() {
+        let all = SystemHid.enumerate(0, 0);
+        let opened = all.iter().find_map(|i| SystemHid.open_untracked(&i.path).ok().map(|d| (i.clone(), d)));
+        let Some((info, dev)) = opened else {
+            println!("sin colecciones HID abribles: test omitido");
+            return;
+        };
+        let t = Instant::now();
+        SystemHid.enumerate(info.vendor_id, info.product_id);
+        let free = t.elapsed();
+        drop(dev);
+        assert!(free < Duration::from_secs(2), "enumerate esperó {free:?} con un manejador sin contar");
+        let tracked = SystemHid.open(&info.path).expect("abrir con contar");
+        let t = Instant::now();
+        SystemHid.enumerate(info.vendor_id, info.product_id);
+        let gated = t.elapsed();
+        drop(tracked);
+        assert!(gated >= Duration::from_secs(3), "con manejador contado debía esperar la puerta ({gated:?})");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn concurrent_enumerate_is_consistent() {
+        let run = || {
+            std::thread::spawn(|| {
+                let mut v = Vec::new();
+                for _ in 0..5 {
+                    let mut l = SystemHid.enumerate(VID, PID);
+                    l.sort_by(|a, b| a.path.cmp(&b.path));
+                    v.push(l);
+                }
+                v
+            })
+        };
+        let (t1, t2) = (run(), run());
+        let (a, b) = (t1.join().unwrap(), t2.join().unwrap());
+        assert!(!a[0].is_empty(), "no hay cascos conectados");
+        for l in a.iter().chain(b.iter()) {
+            assert_eq!(l, &a[0]);
+        }
+    }
+
+    #[cfg(windows)]
+    mod trace {
+        use super::*;
+        use std::sync::OnceLock;
+
+        fn t0() -> Instant {
+            static T: OnceLock<Instant> = OnceLock::new();
+            *T.get_or_init(Instant::now)
+        }
+        pub fn log(who: &str, msg: String) {
+            println!("[{:>6} ms] {who}: {msg}", t0().elapsed().as_millis());
+        }
+
+        pub struct Traced(pub &'static str);
+        struct TDev(&'static str, Box<dyn HidDevice>);
+        impl HidDevice for TDev {
+            fn write(&mut self, d: &[u8]) -> io::Result<usize> {
+                let r = self.1.write(d);
+                log(self.0, format!("write {} bytes -> {r:?}", d.len()));
+                r
+            }
+            fn read_timeout(&mut self, b: &mut [u8], t: i32) -> io::Result<usize> {
+                let r = self.1.read_timeout(b, t);
+                let shown = match &r {
+                    Ok(n) => format!("{:02x?}", &b[..(*n).min(8)]),
+                    Err(_) => String::new(),
+                };
+                log(self.0, format!("read({t}ms) -> {r:?} {shown}"));
+                r
+            }
+        }
+        impl HidApi for Traced {
+            fn enumerate(&self, v: u16, p: u16) -> Vec<HidInfo> {
+                log(self.0, format!("enumerate {v:04x}:{p:04x} begin"));
+                let r = SystemHid.enumerate(v, p);
+                log(self.0, format!("enumerate end: {} colecciones", r.len()));
+                r
+            }
+            fn open(&self, path: &str) -> io::Result<Box<dyn HidDevice>> {
+                log(self.0, "open begin".into());
+                let r = SystemHid.open(path);
+                log(self.0, format!("open end ok={}", r.is_ok()));
+                r.map(|d| Box::new(TDev(self.0, d)) as Box<dyn HidDevice>)
+            }
+        }
+    }
+
+    /// Reproduce el arranque de la app: lector "lento" (estilo Logitech) y HyperX a la vez.
+    /// Ejecutar en un proceso nuevo cada vez.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn startup_repro() {
+        use trace::{log, Traced};
+        log("main", "start".into());
+        // Lector lento real de la app: Bluetooth + Logitech (con SystemHid sin trazar).
+        let slow = std::thread::spawn(|| {
+            let t = Instant::now();
+            let mode = std::env::var("HX_SLOW").unwrap_or_else(|_| "both".into());
+            if mode != "logi" {
+                let bt = dsw_system::bluetooth::read_bt_devices();
+                log("slow ", format!("bluetooth listo: {} lecturas, {} ms", bt.len(), t.elapsed().as_millis()));
+            }
+            if mode != "bt" {
+                let mut st = dsw_logitech::LogitechState::default();
+                let lg = dsw_logitech::query_logitech(&Traced("logi "), &mut st);
+                log("slow ", format!("logitech listo: {} lecturas, {} ms", lg.len(), t.elapsed().as_millis()));
+            }
+        });
+        let r = query_hyperx(&Traced("hyper"), &mut HyperxState::default(), 1500);
+        log("hyper", format!("RESULTADO {:?} {:?}", r.percent, r.connected));
+        slow.join().unwrap();
+        assert!(r.connected, "primera lectura HyperX fallida");
+    }
+}

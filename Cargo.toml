@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+
+[workspace.dependencies]
+dsw-core = { path = "crates/core" }
+dsw-hyperx = { path = "crates/hyperx" }
+dsw-logitech = { path = "crates/logitech" }
+dsw-system = { path = "crates/system" }
+dsw-shell = { path = "crates/shell" }
+dsw-view = { path = "crates/view" }
+windows = "0.101"
+hidapi = "2.6"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# panic = "unwind" (the default): a panic in a reader thread is caught and logged instead of
+# killing the widget.
