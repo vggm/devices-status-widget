@@ -7,7 +7,9 @@ use windows::Win32::System::Threading::{
     OpenMutexW, OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     SYNCHRONIZATION_SYNCHRONIZE,
 };
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, PostMessageW, HWND_MESSAGE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, FindWindowExW, GetWindowThreadProcessId, PostMessageW, HWND_MESSAGE,
+};
 
 use crate::host;
 
@@ -60,7 +62,20 @@ fn post_picker_to(class: &str) -> bool {
 }
 
 /// Asks the running widget to open its device picker; false if there is no widget window.
+/// First lets the widget's process take the foreground, or Windows would open the picker behind
+/// whatever the user is looking at.
 pub fn open_picker_in_running() -> bool {
+    if let Some(hwnd) = find_window() {
+        let mut pid = 0u32;
+        // SAFETY: `pid` is a valid out pointer for the call.
+        let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if thread != 0 && pid != 0 {
+            // SAFETY: plain call; a failure only means the picker may open behind other windows.
+            unsafe {
+                let _ = AllowSetForegroundWindow(pid);
+            }
+        }
+    }
     post_picker_to(host::MSG_CLASS)
 }
 
