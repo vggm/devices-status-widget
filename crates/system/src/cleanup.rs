@@ -34,7 +34,15 @@ pub fn remove_dirs(dirs: &[PathBuf]) -> Vec<String> {
 
 /// The command that waits for process `pid` to exit and then deletes `dir`.
 pub fn removal_command(dir: &Path, pid: u32) -> (String, Vec<String>) {
-    let quoted = dir.display().to_string().replace('\'', "''");
+    // PowerShell treats the ASCII quote and the typographic ones (U+2018..U+201B) as
+    // single-quote delimiters inside '...': double each with itself.
+    let mut quoted = String::new();
+    for c in dir.display().to_string().chars() {
+        quoted.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+    }
     let script = format!(
         "Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue; \
          Remove-Item -LiteralPath '{quoted}' -Recurse -Force -ErrorAction SilentlyContinue"
@@ -93,6 +101,16 @@ mod tests {
             "Wait-Process -Id 4242 -Timeout 30 -ErrorAction SilentlyContinue; Remove-Item -LiteralPath 'C:\\Users\\José O''Neil\\AppData\\Local\\Programs\\DevicesStatusWidget' -Recurse -Force -ErrorAction SilentlyContinue"
         );
         assert_eq!(args.len(), 6);
+    }
+
+    #[test]
+    fn removal_command_escapes_typographic_quotes() {
+        let dir = Path::new("C:\\Users\\O\u{2019}Neil\\X\u{2018}\u{201A}\u{201B}");
+        let (_, args) = removal_command(dir, 7);
+        assert_eq!(
+            args[5],
+            "Wait-Process -Id 7 -Timeout 30 -ErrorAction SilentlyContinue; Remove-Item -LiteralPath 'C:\\Users\\O\u{2019}\u{2019}Neil\\X\u{2018}\u{2018}\u{201A}\u{201A}\u{201B}\u{201B}' -Recurse -Force -ErrorAction SilentlyContinue"
+        );
     }
 
     #[test]
