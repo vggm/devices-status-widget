@@ -147,5 +147,6 @@ mod imp {
     }
     pub fn delete_key_tree(_key: &str) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
-    }    pub fn delete_value(_key: &str, _name: &str) {}
+    }
+    pub fn delete_value(_key: &str, _name: &str) {}
 }
