@@ -4,6 +4,61 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ## [Unreleased]
 
+## v0.3.0 — 2026-12-10
+
+### ✨ Features
+- add setup and picker texts
+- add data folder cleanup and delayed folder removal
+- add the device picker model
+- add install paths and uninstall entry logic
+- create and remove the start menu shortcut
+- find and stop a running widget
+- copy the exe and write the uninstall entry
+- add choose devices and uninstall to the menu
+- add the device picker window
+- decide how the exe starts
+- install, update and uninstall from the exe
+- add install step texts
+- choose devices and uninstall from the widget
+- keep the strip order when choosing devices
+
+### 🐛 Fixes
+- escape typographic quotes in the folder removal command
+- never remove relative data folder paths
+- keep the app building with the new menu choices
+- picker window state aliasing, row ticks and close handling
+- run the folder removal outside the install folder
+- keep the saved devices, translate setup messages and restart the old widget on failure
+- widget picker, auto list, uninstall and registration fixes
+- report HyperX only when its dongle is present
+- keep automatic mode on update, close error box before removal, drop legacy autostart on uninstall
+- skip autostart migration when not registering, use the picker class constant
+- remove the Mark of the Web from the installed exe
+- clear the headset reading when its dongle is unplugged
+- keep automatic mode only in update mode
+
+### ♻️ Refactors
+- move registry helpers to their own module
+- move device readers out of the app module
+
+### Other
+- add self-installer design
+- add self-installer implementation plan
+- scaffold install modules in dsw-system
+- scaffold self-installer modules in the app
+- isolate the uninstall key test with its own key and a drop guard
+- put the non-Windows reg stubs on separate lines
+- document the built-in installer
+- embed a common controls manifest
+- cover a locked folder in remove_dirs
+- single unconditional re-export in reg
+- run ci on every work branch
+- match architecture, README and menu docs to the installer
+- say the installed exe registers only a missing Apps entry
+- run ci on hotfix and release branches
+- fix indentation in setup
+- verify the readme against the installer
+
 ## v0.2.3 — 2026-12-10
 
 ### Other
