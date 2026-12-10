@@ -44,7 +44,12 @@ pub fn exe_from_command(cmd: &str) -> Option<String> {
 }
 
 /// Is `exe` the installed copy: the default exe or the program of the uninstall / Run command?
-pub fn is_installed_exe(exe: &Path, default_exe: &Path, uninstall_cmd: Option<&str>, run_cmd: Option<&str>) -> bool {
+pub fn is_installed_exe(
+    exe: &Path,
+    default_exe: &Path,
+    uninstall_cmd: Option<&str>,
+    run_cmd: Option<&str>,
+) -> bool {
     let e = exe.to_string_lossy();
     same_path(&e, &default_exe.to_string_lossy())
         || [uninstall_cmd, run_cmd]
@@ -111,6 +116,7 @@ pub fn uninstall_values(exe: &Path, version: &str, size_kb: u32) -> Vec<(&'stati
         ("EstimatedSize", RegValue::Dword(size_kb)),
     ]
 }
+
 /// Copies `src` to `dst` (creating the folder): to `<dst>.new` first and then renamed over `dst`,
 /// so a failure never leaves a half-written exe. On failure `<dst>.new` is removed.
 #[cfg(windows)]
@@ -155,6 +161,7 @@ pub fn remove_uninstall_key_at(key: &str) -> std::io::Result<()> {
 pub fn remove_uninstall_key() -> std::io::Result<()> {
     remove_uninstall_key_at(UNINSTALL_KEY)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,7 +183,8 @@ mod tests {
     #[test]
     fn is_installed_exe_cases() {
         let default = Path::new(r"C:\Users\x\AppData\Local\Programs\DevicesStatusWidget\devices-status-widget.exe");
-        let other_case = Path::new(r"c:\users\X\appdata\local\programs\devicesstatuswidget\DEVICES-STATUS-WIDGET.EXE");
+        let other_case =
+            Path::new(r"c:\users\X\appdata\local\programs\devicesstatuswidget\DEVICES-STATUS-WIDGET.EXE");
         assert!(is_installed_exe(other_case, default, None, None));
         assert!(is_installed_exe(
             Path::new(r"D:\tools\DSW.EXE"),
@@ -190,7 +198,13 @@ mod tests {
             Some(r#""D:\Tools\dsw.exe" --uninstall"#),
             None
         ));
-        assert!(!is_installed_exe(Path::new(r"E:\other\x.exe"), default, Some(r#""D:\Tools\dsw.exe" --uninstall"#), Some(r#""D:\Tools\dsw.exe""#)));
+        let unrelated = Path::new(r"E:\other\x.exe");
+        assert!(!is_installed_exe(
+            unrelated,
+            default,
+            Some(r#""D:\Tools\dsw.exe" --uninstall"#),
+            Some(r#""D:\Tools\dsw.exe""#)
+        ));
     }
 
     #[test]
@@ -269,24 +283,34 @@ mod tests {
         assert!(!left_new);
     }
 
+    /// Removes only this test's own key (and the shared test root, only if it is left empty).
+    #[cfg(windows)]
+    struct KeyGuard(String);
+
+    #[cfg(windows)]
+    impl Drop for KeyGuard {
+        fn drop(&mut self) {
+            use windows::core::HSTRING;
+            use windows::Win32::System::Registry::{RegDeleteKeyW, HKEY_CURRENT_USER};
+            assert!(self.0.starts_with(r"Software\DevicesStatusWidgetTest\"));
+            let _ = remove_uninstall_key_at(&self.0);
+            // SAFETY: non-recursive; fails (ignored) while other tests still have keys under the root.
+            let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(r"Software\DevicesStatusWidgetTest")) };
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn uninstall_key_roundtrip() {
-        const KEY: &str = r"Software\DevicesStatusWidgetTest\Uninstall";
-        assert!(KEY.starts_with(r"Software\DevicesStatusWidgetTest\"));
+        let key = format!(r"Software\DevicesStatusWidgetTest\Uninstall-{}", std::process::id());
+        let _guard = KeyGuard(key.clone());
         let exe = std::env::current_exe().unwrap();
-        write_uninstall_key_at(KEY, &exe, "9.8.7").unwrap();
-        let version = crate::reg::read_string(KEY, "DisplayVersion");
-        let uninstall = crate::reg::read_string(KEY, "UninstallString");
-        let exists = crate::reg::key_exists(KEY);
-        remove_uninstall_key_at(KEY).unwrap();
-        let gone = !crate::reg::key_exists(KEY);
-        let again = remove_uninstall_key_at(KEY);
-        // Leave no test root behind.
-        let _ = crate::reg::delete_key_tree(r"Software\DevicesStatusWidgetTest");
-        assert_eq!(version.as_deref(), Some("9.8.7"));
-        assert!(uninstall.unwrap().ends_with("--uninstall"));
-        assert!(exists && gone);
-        assert!(again.is_ok());
+        write_uninstall_key_at(&key, &exe, "9.8.7").unwrap();
+        assert_eq!(crate::reg::read_string(&key, "DisplayVersion").as_deref(), Some("9.8.7"));
+        assert!(crate::reg::read_string(&key, "UninstallString").unwrap().ends_with("--uninstall"));
+        assert!(crate::reg::key_exists(&key));
+        remove_uninstall_key_at(&key).unwrap();
+        assert!(!crate::reg::key_exists(&key));
+        assert!(remove_uninstall_key_at(&key).is_ok());
     }
 }
