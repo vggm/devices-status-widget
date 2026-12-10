@@ -463,6 +463,8 @@ impl App {
                 let current = self.st.borrow().visible.clone();
                 self.set_visible(view::toggle_visible(&current, &entries, &id, on));
             }
+            // Wired by a later task (Task 9).
+            MenuChoice::ChooseDevices | MenuChoice::Uninstall => {}
             MenuChoice::Refresh => self.refresh(),
             MenuChoice::Autostart(on) => self.set_autostart(on),
             MenuChoice::SetLanguage(language) => self.set_language(language),
