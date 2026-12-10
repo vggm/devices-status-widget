@@ -198,6 +198,12 @@ pub mod i18n {
         InstallWarning,
         UninstallError,
         StopWidgetFailed,
+        /// Name of the "Settings > Apps" entry, in a list of failed install steps.
+        AppsEntry,
+        /// Name of the Start-menu shortcut, in a list of failed install steps.
+        StartMenuShortcut,
+        /// Name of the widget's start, in a list of failed install steps.
+        StartWidgetStep,
     }
 
     pub fn tr(lang: Lang, text: Text) -> &'static str {
@@ -267,6 +273,12 @@ pub mod i18n {
             (Lang::Es, UninstallError) => "No se pudo quitar todo:",
             (Lang::En, StopWidgetFailed) => "The running widget could not be closed.",
             (Lang::Es, StopWidgetFailed) => "No se pudo cerrar el widget que está en marcha.",
+            (Lang::En, AppsEntry) => "Entry in Settings \u{2192} Apps",
+            (Lang::Es, AppsEntry) => "Entrada en Configuración \u{2192} Aplicaciones",
+            (Lang::En, StartMenuShortcut) => "Start menu shortcut",
+            (Lang::Es, StartMenuShortcut) => "Acceso directo del menú Inicio",
+            (Lang::En, StartWidgetStep) => "Starting the widget",
+            (Lang::Es, StartWidgetStep) => "Arranque del widget",
         }
     }
 
@@ -377,6 +389,9 @@ mod tests {
             InstallWarning,
             UninstallError,
             StopWidgetFailed,
+            AppsEntry,
+            StartMenuShortcut,
+            StartWidgetStep,
         ];
         for t in all {
             let en = tr(Lang::En, t);
