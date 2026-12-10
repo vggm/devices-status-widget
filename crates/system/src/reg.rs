@@ -10,9 +10,10 @@ mod imp {
     use std::io;
 
     use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows::Win32::System::Registry::{
-        RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY,
-        RRF_RT_REG_SZ,
+        RegCloseKey, RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
     };
 
     fn read_raw(key: &str, name: &str, flags: windows::Win32::System::Registry::REG_ROUTINE_FLAGS) -> Option<Vec<u8>> {
@@ -74,6 +75,51 @@ mod imp {
         err.ok().map_err(|e| io::Error::other(format!("write {key}\\{name}: {e}")))
     }
 
+    pub fn write_dword(key: &str, name: &str, value: u32) -> io::Result<()> {
+        let (k, n) = (HSTRING::from(key), HSTRING::from(name));
+        // SAFETY: `value` lives for the duration of the call; the size is that of a u32.
+        let err = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(k.as_ptr()),
+                PCWSTR(n.as_ptr()),
+                REG_DWORD.0,
+                Some((&raw const value).cast()),
+                size_of::<u32>() as u32,
+            )
+        };
+        err.ok().map_err(|e| io::Error::other(format!("write {key}\\{name}: {e}")))
+    }
+
+    /// Does the key exist (opens for reading and closes)?
+    pub fn key_exists(key: &str) -> bool {
+        let mut h = HKEY::default();
+        // SAFETY: `h` is a valid out pointer; the handle is closed right after.
+        let err = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(key), None, KEY_READ, &mut h) };
+        if err.is_ok() {
+            // SAFETY: `h` was opened above.
+            let _ = unsafe { RegCloseKey(h) };
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Deletes the key and everything below it; a missing key is not an error.
+    pub fn delete_key_tree(key: &str) -> io::Result<()> {
+        let k = HSTRING::from(key);
+        // SAFETY: string valid for the duration of the calls.
+        let err = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &k) };
+        if err == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        err.ok().map_err(|e| io::Error::other(format!("delete {key}: {e}")))?;
+        // Depending on the Windows version the tree call may leave the (now empty) key itself.
+        // SAFETY: as above.
+        let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &k) };
+        Ok(())
+    }
+
     /// Deletes the value if it exists (does not fail if it is missing).
     pub fn delete_value(key: &str, name: &str) {
         // SAFETY: strings valid for the duration of the call.
@@ -93,5 +139,13 @@ mod imp {
     pub fn write_string(_key: &str, _name: &str, _value: &str) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
     }
-    pub fn delete_value(_key: &str, _name: &str) {}
+    pub fn write_dword(_key: &str, _name: &str, _value: u32) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
+    }
+    pub fn key_exists(_key: &str) -> bool {
+        false
+    }
+    pub fn delete_key_tree(_key: &str) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "Windows only"))
+    }    pub fn delete_value(_key: &str, _name: &str) {}
 }
