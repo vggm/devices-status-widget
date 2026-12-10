@@ -160,6 +160,18 @@ pub fn menu_entries(readings: &[Reading], visible_ids: &[String]) -> Vec<(String
     entries
 }
 
+/// The rows the device window starts ticked: the visible ids in the strip's order, with the
+/// name from `entries` (or derived from the id when there is none).
+pub fn preticked(visible: &[String], entries: &[(String, String)]) -> Vec<(String, String)> {
+    visible
+        .iter()
+        .map(|id| {
+            let name = entries.iter().find(|(i, _)| i == id).map_or_else(|| name_from_id(id), |(_, n)| n.clone());
+            (id.clone(), name)
+        })
+        .collect()
+}
+
 pub fn layout(readings: &[Reading], visible_ids: &[String], m: &dyn TextMeasure) -> Layout {
     let shown = shown(readings, visible_ids);
     let mut capsules = Vec::with_capacity(shown.len());
@@ -352,6 +364,18 @@ impl IconDef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preticked_follows_visible_order_with_entry_names() {
+        let entries = vec![("a".to_string(), "Alpha".to_string()), ("b".to_string(), "Beta".to_string())];
+        let visible = vec!["b".to_string(), "zz".to_string(), "a".to_string()];
+        let got = preticked(&visible, &entries);
+        let ids: Vec<&str> = got.iter().map(|(i, _)| i.as_str()).collect();
+        assert_eq!(ids, ["b", "zz", "a"]);
+        assert_eq!(got[0].1, "Beta");
+        assert_eq!(got[1].1, name_from_id("zz"));
+        assert_eq!(got[2].1, "Alpha");
+    }
 
     struct Fake;
     impl TextMeasure for Fake {
