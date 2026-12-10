@@ -5,6 +5,8 @@ use dsw_core::i18n::{native_name, tr, Lang, Language, Text};
 pub const CMD_REFRESH: u32 = 1;
 pub const CMD_AUTOSTART: u32 = 2;
 pub const CMD_QUIT: u32 = 3;
+pub const CMD_CHOOSE: u32 = 4;
+pub const CMD_UNINSTALL: u32 = 5;
 /// Language entries use `CMD_LANG_BASE + index` into `Language::ALL`.
 pub const CMD_LANG_BASE: u32 = 10;
 /// Devices use `CMD_DEVICE_BASE + index` into the entry list.
@@ -24,6 +26,10 @@ pub enum MenuChoice {
     /// Check (`on`) or uncheck a device.
     Toggle { id: String, on: bool },
     Refresh,
+    /// Open the device picker.
+    ChooseDevices,
+    /// Uninstall the widget.
+    Uninstall,
     /// New desired state of "Start with Windows".
     Autostart(bool),
     /// New language setting.
@@ -61,6 +67,7 @@ pub fn build_menu(
         v.push(item(CMD_DEVICE_BASE + i as u32, name, visible.contains(id), true));
     }
     v.push(MenuItem::Separator);
+    v.push(item(CMD_CHOOSE, tr(ui, Text::MenuChooseDevices), false, true));
     v.push(item(CMD_REFRESH, tr(ui, Text::MenuRefresh), false, true));
     v.push(item(CMD_AUTOSTART, tr(ui, Text::MenuStartWithWindows), autostart, true));
     let languages = Language::ALL
@@ -76,6 +83,7 @@ pub fn build_menu(
         .collect();
     v.push(MenuItem::Submenu { label: tr(ui, Text::MenuLanguage).to_string(), items: languages });
     v.push(MenuItem::Separator);
+    v.push(item(CMD_UNINSTALL, tr(ui, Text::MenuUninstall), false, true));
     v.push(item(CMD_QUIT, tr(ui, Text::MenuQuit), false, true));
     v
 }
@@ -85,6 +93,8 @@ pub fn decode(cmd: u32, entries: &[(String, String)], visible: &[String], autost
     match cmd {
         CMD_REFRESH => Some(MenuChoice::Refresh),
         CMD_AUTOSTART => Some(MenuChoice::Autostart(!autostart)),
+        CMD_CHOOSE => Some(MenuChoice::ChooseDevices),
+        CMD_UNINSTALL => Some(MenuChoice::Uninstall),
         CMD_QUIT => Some(MenuChoice::Quit),
         c if (CMD_LANG_BASE..CMD_LANG_BASE + Language::ALL.len() as u32).contains(&c) => {
             Some(MenuChoice::SetLanguage(Language::ALL[(c - CMD_LANG_BASE) as usize]))
@@ -123,12 +133,24 @@ mod tests {
         let labels: Vec<&str> = m.iter().map(label).collect();
         assert_eq!(
             labels,
-            ["Show", "Mouse A", "Headset & B", "-", "Refresh now", "Start with Windows", "Language", "-", "Quit"]
+            [
+                "Show",
+                "Mouse A",
+                "Headset & B",
+                "-",
+                "Choose devices…",
+                "Refresh now",
+                "Start with Windows",
+                "Language",
+                "-",
+                "Uninstall…",
+                "Quit"
+            ]
         );
         assert!(matches!(&m[0], MenuItem::Item { enabled: false, .. }));
         assert!(matches!(&m[1], MenuItem::Item { checked: true, cmd: 100, .. }));
         assert!(matches!(&m[2], MenuItem::Item { checked: false, cmd: 101, .. }));
-        assert!(matches!(&m[5], MenuItem::Item { checked: true, cmd: CMD_AUTOSTART, .. }));
+        assert!(matches!(&m[6], MenuItem::Item { checked: true, cmd: CMD_AUTOSTART, .. }));
     }
 
     #[test]
@@ -136,17 +158,19 @@ mod tests {
         let m = build_menu(Lang::Es, &entries(), &[], false, Language::Es);
         let labels: Vec<&str> = m.iter().map(label).collect();
         assert_eq!(labels[0], "Mostrar");
-        assert_eq!(labels[4], "Actualizar ahora");
-        assert_eq!(labels[5], "Arrancar con Windows");
-        assert_eq!(labels[6], "Idioma");
-        assert_eq!(labels[8], "Salir");
+        assert_eq!(labels[4], "Elegir dispositivos…");
+        assert_eq!(labels[5], "Actualizar ahora");
+        assert_eq!(labels[6], "Arrancar con Windows");
+        assert_eq!(labels[7], "Idioma");
+        assert_eq!(labels[9], "Desinstalar…");
+        assert_eq!(labels[10], "Salir");
     }
 
     #[test]
     fn language_submenu_radio_checks_the_current_setting() {
         for current in Language::ALL {
             let m = build_menu(Lang::En, &entries(), &[], false, current);
-            let MenuItem::Submenu { items, .. } = &m[6] else { panic!("expected a submenu") };
+            let MenuItem::Submenu { items, .. } = &m[7] else { panic!("expected a submenu") };
             let labels: Vec<&str> = items.iter().map(label).collect();
             assert_eq!(labels, ["Automatic (system)", "English", "Español"]);
             for (item, l) in items.iter().zip(Language::ALL) {
@@ -154,7 +178,7 @@ mod tests {
             }
         }
         let m = build_menu(Lang::Es, &entries(), &[], false, Language::Auto);
-        let MenuItem::Submenu { items, .. } = &m[6] else { panic!("expected a submenu") };
+        let MenuItem::Submenu { items, .. } = &m[7] else { panic!("expected a submenu") };
         assert_eq!(label(&items[0]), "Automático (sistema)");
     }
 
@@ -174,6 +198,27 @@ mod tests {
         assert_eq!(decode(CMD_LANG_BASE + 1, &e, &vis, false), Some(MenuChoice::SetLanguage(Language::En)));
         assert_eq!(decode(CMD_LANG_BASE + 2, &e, &vis, false), Some(MenuChoice::SetLanguage(Language::Es)));
         assert_eq!(decode(CMD_LANG_BASE + 3, &e, &vis, false), None);
+    }
+
+    #[test]
+    fn menu_has_choose_and_uninstall() {
+        let m = build_menu(Lang::En, &entries(), &[], false, Language::Auto);
+        assert_eq!(label(&m[4]), "Choose devices…");
+        assert!(matches!(&m[3], MenuItem::Separator));
+        assert!(matches!(&m[4], MenuItem::Item { cmd: CMD_CHOOSE, enabled: true, checked: false, .. }));
+        assert_eq!(label(&m[5]), "Refresh now");
+        let n = m.len();
+        assert_eq!(label(&m[n - 3]), "-");
+        assert_eq!(label(&m[n - 2]), "Uninstall…");
+        assert!(matches!(&m[n - 2], MenuItem::Item { cmd: CMD_UNINSTALL, enabled: true, checked: false, .. }));
+        assert_eq!(label(&m[n - 1]), "Quit");
+    }
+
+    #[test]
+    fn decode_choose_and_uninstall() {
+        let e = entries();
+        assert_eq!(decode(CMD_CHOOSE, &e, &[], false), Some(MenuChoice::ChooseDevices));
+        assert_eq!(decode(CMD_UNINSTALL, &e, &[], false), Some(MenuChoice::Uninstall));
     }
 
     #[test]
