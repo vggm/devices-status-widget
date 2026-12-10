@@ -19,7 +19,8 @@ Windows 11 taskbar.
 
 - Shows one capsule per device: an icon and the battery percentage.
 - Colours at a glance: neutral when fine, amber at 15–30 %, red below 15 %; animated stripes and
-  a bolt while charging; "—" when the device is off.
+  a bolt while charging (headsets that cannot report their level while charging, like the HyperX,
+  show only the bolt); "—" when the device is off.
 - Lives **inside** the taskbar: it hides with it in full-screen apps, follows it when Explorer
   restarts and keeps clear of the taskbar's own buttons (Widgets, Start, app icons).
 - Works on light and dark taskbars, at any display scale, in English or Spanish.
