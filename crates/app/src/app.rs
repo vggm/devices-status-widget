@@ -12,7 +12,7 @@ use dsw_core::i18n::{Lang, Language};
 use dsw_core::Reading;
 use dsw_hyperx::{query_hyperx, HyperxState, SystemHid};
 use dsw_logitech::{listen_events, query_logitech, LogitechState, SystemClock, LISTEN_RETRY};
-use dsw_shell::placement::{self, DEFAULT_MARGIN};
+use dsw_shell::placement::{self, Span, DEFAULT_MARGIN};
 use dsw_shell::window;
 use dsw_system::autostart::{self, APP_NAME};
 use dsw_system::bluetooth::{dedupe, read_bt_devices};
@@ -79,6 +79,8 @@ struct State {
     slow: Vec<Reading>,
     fast: Option<Reading>,
     visible: Vec<String>,
+    /// No list chosen yet (`cfg.visible` is `None`): detected devices are added to `visible`.
+    auto_visible: bool,
     autostart: bool,
     light: bool,
     layout: Layout,
@@ -87,6 +89,8 @@ struct State {
     animating: bool,
     t0: Instant,
     exe: PathBuf,
+    /// Buttons on the taskbar (screen px) the strip keeps clear of; empty = unknown.
+    buttons: Vec<Span>,
     /// Size (px) of the last image delivered successfully: the one placement uses.
     img_size: Option<(u32, u32)>,
     /// Last paint error logged (so the log is not flooded).
@@ -101,6 +105,8 @@ pub struct App {
     renderer: Renderer,
     slow_reader: Reader<Vec<Reading>>,
     fast_reader: Reader<Vec<Reading>>,
+    /// Where the taskbar's buttons are (UI Automation talks to Explorer: never on this thread).
+    buttons_reader: Reader<Option<Vec<Span>>>,
     tip: RefCell<Option<host::Tooltip>>,
     tracker: RefCell<TipTracker>,
     in_menu: Cell<bool>,
@@ -139,6 +145,10 @@ impl App {
     fn relayout(&self) {
         {
             let mut st = self.st.borrow_mut();
+            if st.auto_visible {
+                let all = Self::all_readings(&st);
+                st.visible = view::adopt_detected(&st.visible, &all);
+            }
             let shown = Self::shown(&st);
             st.layout = view::layout(&shown, &st.visible, &self.renderer);
             let animate = st.anim_ok && st.layout.animate;
@@ -256,8 +266,23 @@ impl App {
         let st = self.st.borrow();
         // Size of the image actually delivered (if the last paint failed, that of the previous one).
         let Some((w, h)) = st.img_size else { return };
-        let (x, y) = placement::client_origin(&info, (w as i32, h as i32), DEFAULT_MARGIN);
+        let (x, y) = placement::client_origin(&info, (w as i32, h as i32), DEFAULT_MARGIN, &st.buttons);
         window::place(st.hwnd, x, y);
+    }
+
+    /// New taskbar button positions: move the strip if they changed.
+    fn on_buttons(&self) {
+        let Some(found) = self.buttons_reader.take() else { return };
+        let buttons = found.unwrap_or_default();
+        let changed = {
+            let mut st = self.st.borrow_mut();
+            let changed = st.buttons != buttons;
+            st.buttons = buttons;
+            changed
+        };
+        if changed {
+            self.watch();
+        }
     }
 
     fn on_slow(&self) {
@@ -312,7 +337,8 @@ impl App {
     fn set_visible(&self, ids: Vec<String>) {
         {
             let mut st = self.st.borrow_mut();
-            st.cfg.visible = ids.clone();
+            st.cfg.visible = Some(ids.clone());
+            st.auto_visible = false;
             if let Err(e) = save_config(&st.cfg, &st.cfg_path) {
                 logfile::write(&format!("saving config failed: {e:?}"));
             }
@@ -520,6 +546,9 @@ impl Handler for Dispatch {
                 self.0.watch();
                 self.0.refresh_tip();
             }
+            host::TIMER_BUTTONS => {
+                self.0.buttons_reader.start();
+            }
             host::TIMER_ANIM => {
                 let hwnd = self.0.st.borrow().hwnd;
                 if window::is_window(hwnd) {
@@ -535,6 +564,7 @@ impl Handler for Dispatch {
             host::WM_FAST_DONE => self.0.on_fast(),
             host::WM_LOGI_EVENT => self.0.on_logi_event(),
             host::WM_AUTOSTART_DONE => self.0.on_autostart_done(),
+            host::WM_BUTTONS_DONE => self.0.on_buttons(),
             _ => {}
         }
     }
@@ -623,7 +653,8 @@ pub fn run() -> i32 {
     }
     let cfg_path = default_path();
     let cfg = load_config(&cfg_path);
-    let visible = cfg.visible.clone();
+    let auto_visible = cfg.visible.is_none();
+    let visible = cfg.visible.clone().unwrap_or_default();
     let exe = std::env::current_exe().unwrap_or_default();
 
     let logi = Arc::new(Mutex::new(LogitechState::default()));
@@ -631,6 +662,13 @@ pub fn run() -> i32 {
     let mut hyperx = HyperxState::default();
     let slow_reader = Reader::new("slow", move || read_slow(&logi_slow), |r| summary(r), host::post_notifier(msg_hwnd, host::WM_SLOW_DONE));
     let fast_reader = Reader::new("hyperx", move || read_fast(&mut hyperx), |r| summary(r), host::post_notifier(msg_hwnd, host::WM_FAST_DONE));
+
+    let buttons_reader = Reader::new(
+        "taskbar",
+        placement::taskbar_buttons,
+        |r: &Option<Vec<Span>>| if r.is_some() { "buttons read".into() } else { "buttons unavailable".into() },
+        host::post_notifier(msg_hwnd, host::WM_BUTTONS_DONE),
+    );
 
     let events: Arc<Mutex<Vec<Reading>>> = Arc::new(Mutex::new(Vec::new()));
     let stop_listen = Arc::new(AtomicBool::new(false));
@@ -647,6 +685,7 @@ pub fn run() -> i32 {
             slow: vec![],
             fast: None,
             visible,
+            auto_visible,
             // Registry read, cheap on the UI thread; `migrate_autostart` corrects it later.
             autostart: autostart::is_autostart(APP_NAME, &exe),
             light: false,
@@ -656,6 +695,7 @@ pub fn run() -> i32 {
             animating: false,
             t0: Instant::now(),
             exe,
+            buttons: Vec::new(),
             img_size: None,
             last_paint_err: None,
             embed_failed: false,
@@ -663,6 +703,7 @@ pub fn run() -> i32 {
         renderer,
         slow_reader,
         fast_reader,
+        buttons_reader,
         tip: RefCell::new(host::Tooltip::new(hwnd)),
         tracker: RefCell::new(TipTracker::default()),
         in_menu: Cell::new(false),
@@ -676,10 +717,12 @@ pub fn run() -> i32 {
 
     app.relayout(); // paints the initial state and places the window
     app.refresh();
+    app.buttons_reader.start();
     app.migrate_autostart();
     host::set_timer(msg_hwnd, host::TIMER_SLOW, host::SLOW_INTERVAL_MS);
     host::set_timer(msg_hwnd, host::TIMER_FAST, host::FAST_PHASE_MS);
     host::set_timer(msg_hwnd, host::TIMER_WATCH, host::WATCH_INTERVAL_MS);
+    host::set_timer(msg_hwnd, host::TIMER_BUTTONS, host::BUTTONS_INTERVAL_MS);
 
     let code = host::run_message_loop();
 
@@ -691,6 +734,7 @@ pub fn run() -> i32 {
     host::destroy_window(msg_hwnd);
     app.slow_reader.wait_idle(WAIT_SLOW);
     app.fast_reader.wait_idle(WAIT_FAST);
+    app.buttons_reader.wait_idle(WAIT_SLOW);
     stop_listen.store(true, Ordering::SeqCst);
     if let Some(h) = listener {
         let _ = h.join(); // checks the signal at least every second

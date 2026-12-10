@@ -20,12 +20,17 @@ reader threads ──PostMessage──▶ UI thread ──▶ layout ──▶ r
   slow   (60 s): Bluetooth + Logitech poll                 ▲
   hyperx  (5 s): HyperX headset                            │
   listener     : Logitech battery events (live)            └── watch (1 s): theme, re-embed, place
+  taskbar (5 s): taskbar button positions (UI Automation)
 ```
 
 - Readers never overlap themselves; a reader that panics is caught and logged.
 - `SystemHid` serialises hidapi enumeration and waits for in-flight requests before enumerating,
   because `hid_enumerate` opens every HID device and was measured to make an in-flight HyperX
   reply get lost. The Logitech listener's permanent handle is excluded from that gate.
+- The strip takes the first spot clear of the taskbar's buttons (Widgets, Start, app and tray
+  icons), read with UI Automation on a worker thread: from the left corner on a centered taskbar,
+  from the tray leftwards on a left-aligned one. Without that information it uses the fixed spot.
+- Without a `visible` list in the config (first run) every device that reports a level is added.
 - The strip is a `WS_CHILD` of the taskbar so it is hidden exactly when the taskbar is (full-screen
   apps). After an Explorer restart the window dies with the old taskbar and is recreated.
 - Everything talking to devices is **read-only**: only getters (HID++ ROOT/feature getters, the

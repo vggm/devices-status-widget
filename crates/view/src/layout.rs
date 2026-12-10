@@ -203,6 +203,19 @@ pub fn toggle_visible(
     ids
 }
 
+/// Automatic mode (no list chosen yet): `visible` plus every device that reports a battery
+/// level and is not listed yet, in reading order. A device that was adopted stays listed when it
+/// goes off, like a chosen one.
+pub fn adopt_detected(visible: &[String], readings: &[Reading]) -> Vec<String> {
+    let mut out = visible.to_vec();
+    for r in readings {
+        if r.percent.is_some() && !out.contains(&r.id) {
+            out.push(r.id.clone());
+        }
+    }
+    out
+}
+
 /// Tooltip text of a capsule, in `lang`: name, then either the off message or the
 /// percentage/charging line and how long ago the reading was taken.
 pub fn tooltip_text(r: &Reading, now: SystemTime, lang: Lang) -> String {
@@ -401,6 +414,16 @@ mod tests {
         assert!(menu_entries(&rd, &vis)
             .contains(&("g502 x plus".to_string(), "G502 X Plus".to_string())));
         assert_eq!(layout(&rd, &vis, &Fake).capsules.len(), 2);
+    }
+
+    #[test]
+    fn adopt_detected_adds_only_devices_with_a_level() {
+        let rd = [r("mouse", "Mouse", Some(40)), r("old buds", "Old Buds", None), r("pad", "Pad", Some(90))];
+        assert_eq!(adopt_detected(&[], &rd), s(&["mouse", "pad"]));
+        // Already listed ids keep their place, including one that is now off.
+        let rd2 = [r("mouse", "Mouse", None), r("pad", "Pad", Some(90)), r("headset", "Headset", Some(10))];
+        assert_eq!(adopt_detected(&s(&["pad", "mouse"]), &rd2), s(&["pad", "mouse", "headset"]));
+        assert_eq!(adopt_detected(&s(&["a"]), &[]), s(&["a"]));
     }
 
     #[test]

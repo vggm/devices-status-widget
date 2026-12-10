@@ -42,11 +42,14 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const WM_AUTOSTART_DONE: u32 = WM_APP + 3;
 /// The Logitech event listener has left a new reading.
 pub const WM_LOGI_EVENT: u32 = WM_APP + 4;
+/// The taskbar-buttons reader has left a result.
+pub const WM_BUTTONS_DONE: u32 = WM_APP + 5;
 
 pub const TIMER_SLOW: usize = 1;
 pub const TIMER_FAST: usize = 2;
 pub const TIMER_WATCH: usize = 3;
 pub const TIMER_ANIM: usize = 4;
+pub const TIMER_BUTTONS: usize = 5;
 
 pub const SLOW_INTERVAL_MS: u32 = 60_000;
 /// HyperX headsets report power-off/charging instantly and querying them costs ~0.1 s: they are read often.
@@ -57,6 +60,8 @@ pub const FAST_PHASE_MS: u32 = 2_500;
 /// Reposition and re-embed if Explorer restarts.
 pub const WATCH_INTERVAL_MS: u32 = 1_000;
 pub const ANIM_INTERVAL_MS: u32 = 33;
+/// Re-read where the taskbar's buttons are (Widgets toggled, apps opened or closed).
+pub const BUTTONS_INTERVAL_MS: u32 = 5_000;
 
 // ---- single instance ---------------------------------------------------------------------------
 
@@ -156,7 +161,7 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             }
             LRESULT(0)
         }
-        WM_SLOW_DONE | WM_FAST_DONE | WM_AUTOSTART_DONE | WM_LOGI_EVENT => {
+        WM_SLOW_DONE | WM_FAST_DONE | WM_AUTOSTART_DONE | WM_LOGI_EVENT | WM_BUTTONS_DONE => {
             if let Some(h) = handler() {
                 h.on_message(msg);
             }
