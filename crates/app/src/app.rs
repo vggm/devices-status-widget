@@ -1,5 +1,5 @@
-//! The application: the equivalent of `App` + `main()` of the original Python `main.py` and the
-//! interaction part of `widget.py`. Everything view-related goes through `crate::view`.
+//! The application: state, timers, readers, menu and tooltip handling, and `run()` (startup and
+//! shutdown). Everything view-related goes through `crate::view`.
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -32,7 +32,7 @@ use crate::logfile;
 const WAIT_SLOW: Duration = Duration::from_secs(4);
 /// Margin so a read waiting at the SystemHid gate (up to 4 s) is not cut short on exit.
 const WAIT_FAST: Duration = Duration::from_secs(5);
-/// Same as Python's `query_hyperx()`.
+/// Time the HyperX headset has to answer a battery request.
 const HYPERX_TIMEOUT_MS: i32 = 1500;
 const WINDOW_CLASS: &str = "DevicesStatusWidgetWnd";
 const MSG_CLASS: &str = "DevicesStatusWidgetMsg";
@@ -141,7 +141,7 @@ impl App {
         merge_readings(&st.slow, st.fast.as_ref())
     }
 
-    /// Python's `_relayout`: recomputes, decides the animation and repaints.
+    /// Recomputes the layout, decides the animation and repaints.
     fn relayout(&self) {
         {
             let mut st = self.st.borrow_mut();
@@ -217,7 +217,7 @@ impl App {
         }
     }
 
-    /// `_watch`: theme, re-embed / recreate if Explorer restarted, and place.
+    /// Every second: theme, re-embed / recreate if Explorer restarted, and place.
     fn watch(&self) {
         let light_now = placement::taskbar_is_light();
         let mut need_paint = false;
@@ -333,7 +333,7 @@ impl App {
         self.fast_reader.start();
     }
 
-    /// `_on_visibility`: saves the config (a failure does not prevent the change in this session).
+    /// New list of shown devices: saves the config (a failure does not prevent the change in this session).
     fn set_visible(&self, ids: Vec<String>) {
         {
             let mut st = self.st.borrow_mut();
@@ -368,7 +368,7 @@ impl App {
         }
     }
 
-    /// `_on_autostart`: `set_autostart` may spawn PowerShell (~1 s): it runs on a thread and notifies when done.
+    /// Turns "Start with Windows" on or off on a thread (registry and Startup folder) and notifies when done.
     fn set_autostart(&self, enabled: bool) {
         self.autostart_job(Some(enabled));
     }
@@ -608,7 +608,7 @@ fn spawn_listener(
     }
 }
 
-/// Python's `main()`. Returns the exit code.
+/// Runs the widget until it is closed. Returns the exit code.
 pub fn run() -> i32 {
     let Some(_guard): Option<SingleInstance> = host::acquire_single_instance(host::MUTEX_NAME) else {
         return 0;
@@ -739,7 +739,7 @@ pub fn run() -> i32 {
     if let Some(h) = listener {
         let _ = h.join(); // checks the signal at least every second
     }
-    // Autostart thread in progress (PowerShell): short wait so it is not left half done.
+    // Autostart thread in progress: short wait so it is not left half done.
     let t0 = Instant::now();
     while *app.autostart_busy.lock().unwrap_or_else(|e| e.into_inner()) && t0.elapsed() < Duration::from_secs(3) {
         std::thread::sleep(Duration::from_millis(50));

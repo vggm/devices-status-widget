@@ -43,7 +43,7 @@ fn estimate_percent(mv: u16) -> u8 {
             - 5706.256 * mv
             + 5_452_299.0
     };
-    // Python uses round() (half to even).
+    // Round half to even (as the first version did, so readings do not change).
     pct.round_ties_even().clamp(0.0, 100.0) as u8
 }
 

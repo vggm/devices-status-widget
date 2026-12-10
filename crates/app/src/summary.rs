@@ -2,7 +2,7 @@
 use dsw_core::Reading;
 use std::time::Duration;
 
-/// `id=NN⚡, id2=—` (or `(none)` when there are no readings), like Python's `_summary`.
+/// `id=NN⚡, id2=—` (or `(none)` when there are no readings).
 pub fn summary(readings: &[Reading]) -> String {
     let parts: Vec<String> = readings
         .iter()

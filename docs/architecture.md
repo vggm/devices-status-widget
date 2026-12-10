@@ -1,5 +1,8 @@
 # Architecture
 
+The widget started as a Python prototype (not published); this Rust version replaced it, still
+reads the `config.json` it wrote and migrates its "BateriaBarra" autostart entry.
+
 Cargo workspace, one crate per concern. Platform-independent logic is plain Rust and tested on
 Linux; Windows-only code sits behind `#[cfg(windows)]`.
 
