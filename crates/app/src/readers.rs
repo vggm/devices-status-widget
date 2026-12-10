@@ -39,7 +39,7 @@ pub(crate) fn read_slow(state: &Mutex<LogitechState>) -> Vec<Reading> {
 
 pub(crate) fn read_fast(state: &mut HyperxState) -> Vec<Reading> {
     match catch_unwind(AssertUnwindSafe(|| query_hyperx(&SystemHid, state, HYPERX_TIMEOUT_MS))) {
-        Ok(r) => vec![r],
+        Ok(r) => r.into_iter().collect(),
         Err(_) => {
             logfile::write("HyperX reader failed");
             vec![]

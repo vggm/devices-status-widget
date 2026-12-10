@@ -129,8 +129,20 @@ pub fn copy_exe(src: &Path, dst: &Path) -> std::io::Result<()> {
     let result = std::fs::copy(src, &tmp).and_then(|_| std::fs::rename(&tmp, dst));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
+    } else {
+        remove_mark_of_the_web(dst);
     }
     result
+}
+
+/// `std::fs::copy` copies the `Zone.Identifier` stream (the "downloaded from the internet" mark)
+/// too; the installed exe must not carry it. A missing stream is the normal case, and a failure
+/// to remove it must not fail the install.
+#[cfg(windows)]
+fn remove_mark_of_the_web(file: &Path) {
+    let mut stream = file.as_os_str().to_os_string();
+    stream.push(":Zone.Identifier");
+    let _ = std::fs::remove_file(PathBuf::from(stream));
 }
 
 /// Writes the uninstall entry under `key`; the size is the exe's, rounded up to KB.
@@ -281,6 +293,34 @@ mod tests {
         assert_eq!(first, b"first");
         assert_eq!(second, b"second version");
         assert!(!left_new);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copy_exe_drops_the_mark_of_the_web() {
+        let root = std::env::temp_dir().join(format!("dsw-inst-motw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("src.exe");
+        let dst = root.join("out").join(EXE_NAME);
+        std::fs::write(&src, b"exe").unwrap();
+        let mark = |f: &Path| {
+            let mut s = f.as_os_str().to_os_string();
+            s.push(":Zone.Identifier");
+            PathBuf::from(s)
+        };
+        std::fs::write(mark(&src), b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        // Precondition: the plain copy carries the stream (so the test proves the removal).
+        let plain = root.join("plain.exe");
+        std::fs::copy(&src, &plain).unwrap();
+        let carried = std::fs::read(mark(&plain)).is_ok();
+        copy_exe(&src, &dst).unwrap();
+        let on_dst = std::fs::read(mark(&dst));
+        let content = std::fs::read(&dst).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(carried, "std::fs::copy no longer copies the stream: the test checks nothing");
+        assert_eq!(content, b"exe");
+        assert_eq!(on_dst.unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
     /// Removes only this test's own key (and the shared test root, only if it is left empty).

@@ -1,8 +1,5 @@
 //! Small HKCU registry helpers: Windows implementation and non-Windows stubs.
 
-#[cfg(windows)]
-pub use imp::*;
-#[cfg(not(windows))]
 pub use imp::*;
 
 #[cfg(windows)]

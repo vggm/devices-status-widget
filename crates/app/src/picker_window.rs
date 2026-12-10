@@ -34,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::picker::{PickerMode, PickerModel};
 
-const CLASS: PCWSTR = w!("DevicesStatusWidgetPicker");
+pub(crate) const CLASS: PCWSTR = w!("DevicesStatusWidgetPicker");
 const ID_OK: i32 = 1;
 const ID_CANCEL: i32 = 2;
 const ID_AUTOSTART: i32 = 100;
@@ -61,6 +61,8 @@ pub struct PickerOptions {
 pub struct PickerOutcome {
     pub visible: Option<Vec<String>>,
     pub autostart: Option<bool>,
+    /// The user changed at least one tick.
+    pub changed: bool,
 }
 
 /// `74 %` or the localized "off".
@@ -295,8 +297,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     } else {
                         Some(SendMessageW(state.autostart.get(), BM_GETCHECK, None, None).0 == 1)
                     };
-                    let visible = state.model.borrow().result();
-                    *state.outcome.borrow_mut() = Some(PickerOutcome { visible, autostart });
+                    let (visible, changed) = {
+                        let model = state.model.borrow();
+                        (model.result(), model.changed())
+                    };
+                    *state.outcome.borrow_mut() = Some(PickerOutcome { visible, autostart, changed });
                     close(hwnd, state, owner_of(hwnd));
                 }
                 ID_CANCEL => close(hwnd, state, owner_of(hwnd)),

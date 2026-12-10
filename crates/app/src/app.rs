@@ -17,7 +17,7 @@ use dsw_shell::window;
 use dsw_system::autostart::{self, APP_NAME};
 use dsw_system::config::{default_path, load_config, migrate_legacy_default, save_config, Config};
 use dsw_system::{install, os_lang, reg, shortcut};
-use windows::core::{w, HSTRING};
+use windows::core::HSTRING;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, MessageBoxW, SetForegroundWindow, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
 
@@ -298,8 +298,9 @@ impl App {
     }
 
     fn on_fast(&self) {
-        if let Some(first) = self.fast_reader.take().and_then(|r| r.into_iter().next()) {
-            self.st.borrow_mut().fast = Some(first);
+        if let Some(readings) = self.fast_reader.take() {
+            // No reading (the dongle is gone) clears the previous one.
+            self.st.borrow_mut().fast = readings.into_iter().next();
             self.relayout();
             self.refresh_tip();
         }
@@ -345,7 +346,7 @@ impl App {
             // Already open: bring it to the front.
             // SAFETY: plain Win32 calls with a static class name.
             unsafe {
-                if let Ok(h) = FindWindowW(w!("DevicesStatusWidgetPicker"), None) {
+                if let Ok(h) = FindWindowW(crate::picker_window::CLASS, None) {
                     let _ = SetForegroundWindow(h);
                 }
             }
@@ -782,7 +783,9 @@ pub fn run(register: bool) -> i32 {
     app.relayout(); // paints the initial state and places the window
     app.refresh();
     app.buttons_reader.start();
-    app.migrate_autostart();
+    if register {
+        app.migrate_autostart();
+    }
     host::set_timer(msg_hwnd, host::TIMER_SLOW, host::SLOW_INTERVAL_MS);
     host::set_timer(msg_hwnd, host::TIMER_FAST, host::FAST_PHASE_MS);
     host::set_timer(msg_hwnd, host::TIMER_WATCH, host::WATCH_INTERVAL_MS);

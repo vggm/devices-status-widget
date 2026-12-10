@@ -1,5 +1,5 @@
-//! Context menu (pure logic): one checkable entry per device, refresh, "Start with Windows", the
-//! language submenu and quit.
+//! Context menu (pure logic): one checkable entry per device, refresh, "Choose devices…",
+//! "Start with Windows", the language submenu, "Uninstall…" and quit.
 use dsw_core::i18n::{native_name, tr, Lang, Language, Text};
 
 pub const CMD_REFRESH: u32 = 1;

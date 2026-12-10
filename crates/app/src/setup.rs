@@ -126,6 +126,8 @@ pub fn run_setup() -> i32 {
     let target = install::installed_exe();
 
     let update = install::install_exists();
+    // Update mode without a saved list stays automatic unless the user changes a tick.
+    let keep_automatic = update && cfg.visible.is_none();
     let mode = if update { PickerMode::Update } else { PickerMode::Install };
     let warning = install::installed_version()
         .filter(|v| install::version_newer(v, env!("CARGO_PKG_VERSION")))
@@ -180,7 +182,8 @@ pub fn run_setup() -> i32 {
 
     // 3. Save the config, keeping the language (reloaded: the file may have changed meanwhile).
     let mut cfg = load_config(&cfg_path);
-    cfg.visible = outcome.visible;
+    // Devices that happened to be off during an automatic-mode update must not be dropped for good.
+    cfg.visible = if keep_automatic && !outcome.changed { None } else { outcome.visible };
     if let Err(e) = save_config(&cfg, &cfg_path) {
         logfile::write(&format!("setup: saving the config failed: {e}"));
         restart_previous();
@@ -237,6 +240,13 @@ pub fn run_uninstall(quiet: bool) -> i32 {
         failed.push(format!("{}: {e}", tr(lang, Text::MenuStartWithWindows)));
     }
     reg::delete_value(autostart::APPROVED_KEY, APP_NAME);
+    // The old identity's Run value, Task Manager mark and Startup shortcut.
+    for legacy in autostart::LEGACY_APP_NAMES {
+        if let Err(e) = autostart::set_autostart(legacy, false, &target) {
+            failed.push(format!("{}: {e}", tr(lang, Text::MenuStartWithWindows)));
+        }
+        reg::delete_value(autostart::APPROVED_KEY, legacy);
+    }
     if let Err(e) = install::remove_uninstall_key() {
         failed.push(format!("{}: {e}", tr(lang, Text::AppsEntry)));
     }
@@ -244,17 +254,17 @@ pub fn run_uninstall(quiet: bool) -> i32 {
         failed.push(format!("{}: {e}", tr(lang, Text::StartMenuShortcut)));
     }
     failed.extend(cleanup::remove_dirs(&cleanup::data_dirs()));
+    // The error box (if any) is closed before the folder removal is scheduled: the helper only
+    // waits a limited time for this process to exit.
+    if !failed.is_empty() && !quiet {
+        show_error(&list_message(tr(lang, Text::UninstallError), &failed));
+    }
     // The exe cannot delete itself while it runs: a helper removes the folder once we are gone.
     if let Err(e) = cleanup::schedule_dir_removal(&install::install_dir(), std::process::id()) {
         failed.push(format!("{}: {e}", install::install_dir().display()));
-    }
-
-    if failed.is_empty() {
-        0
-    } else {
         if !quiet {
-            show_error(&list_message(tr(lang, Text::UninstallError), &failed));
+            show_error(&list_message(tr(lang, Text::UninstallError), &failed[failed.len() - 1..]));
         }
-        1
     }
+    i32::from(!failed.is_empty())
 }

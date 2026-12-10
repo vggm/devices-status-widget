@@ -23,6 +23,8 @@ pub struct PickerModel {
     rows: Vec<PickerRow>,
     /// With a preticked list, rows appearing later start unticked.
     auto_tick: bool,
+    /// The user ticked or unticked a row (a value that really changed).
+    changed: bool,
 }
 
 impl PickerModel {
@@ -37,7 +39,7 @@ impl PickerModel {
             }
             rows.push(PickerRow { id, name, percent: None, checked: true });
         }
-        PickerModel { rows, auto_tick }
+        PickerModel { rows, auto_tick, changed: false }
     }
 
     /// Appends unseen ids in reading order, updates name/percent of known rows; never changes ticks or order.
@@ -64,8 +66,16 @@ impl PickerModel {
     /// Out of range: ignored.
     pub fn set_checked(&mut self, index: usize, checked: bool) {
         if let Some(row) = self.rows.get_mut(index) {
-            row.checked = checked;
+            if row.checked != checked {
+                row.checked = checked;
+                self.changed = true;
+            }
         }
+    }
+
+    /// True once the user has changed any tick (refreshes never do).
+    pub fn changed(&self) -> bool {
+        self.changed
     }
 
     /// Ticked ids in row order; None when nothing is ticked (automatic mode).
@@ -136,6 +146,19 @@ mod tests {
         assert!(m.rows()[1].checked);
         assert_eq!(m.rows()[0].name, "A2");
         assert_eq!(m.rows()[0].percent, Some(49));
+    }
+
+    #[test]
+    fn changed_only_when_a_tick_really_changes() {
+        let mut m = PickerModel::new(None);
+        m.update(&[reading("a", "A", Some(50)), reading("b", "B", None)]);
+        assert!(!m.changed());
+        m.set_checked(0, true); // already ticked
+        m.set_checked(9, true); // out of range
+        m.update(&[reading("a", "A", Some(40))]);
+        assert!(!m.changed());
+        m.set_checked(1, true);
+        assert!(m.changed());
     }
 
     #[test]
