@@ -54,7 +54,7 @@ pub fn text_of(r: &Reading) -> String {
 /// Connected and charging but the device does not report its level: the capsule shows only the
 /// icon and the bolt.
 pub fn charging_without_level(r: &Reading) -> bool {
-    r.percent.is_none() && r.charging
+    r.connected && r.percent.is_none() && r.charging
 }
 
 /// Width of the bolt, drawn where the number would be.
@@ -68,7 +68,7 @@ pub fn capsule_width(r: &Reading, m: &dyn TextMeasure) -> f32 {
     if tier(r.percent) != Tier::Off {
         w += 1.0 + m.pct_width();
         if r.charging {
-            w += 4.0 + 7.0;
+            w += 4.0 + BOLT_W;
         }
     }
     w + PAD_R
@@ -227,9 +227,9 @@ pub fn toggle_visible(
     ids
 }
 
-/// Automatic mode (no list chosen yet): `visible` plus every device that reports a battery
-/// level (or is charging without one) and is not listed yet, in reading order. A device that
-/// was adopted stays listed when it goes off, like a chosen one.
+/// Automatic mode (no list chosen yet): `visible` plus every device that is connected
+/// (it reports a level, or is charging without one) and is not listed yet, in reading order. A
+/// device that was adopted stays listed when it goes off, like a chosen one.
 pub fn adopt_detected(visible: &[String], readings: &[Reading]) -> Vec<String> {
     let mut out = visible.to_vec();
     for r in readings {
@@ -459,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn adopt_detected_adds_only_devices_with_a_level() {
+    fn adopt_detected_adds_only_connected_devices() {
         let rd = [r("mouse", "Mouse", Some(40)), r("old buds", "Old Buds", None), r("pad", "Pad", Some(90))];
         assert_eq!(adopt_detected(&[], &rd), s(&["mouse", "pad"]));
         // Already listed ids keep their place, including one that is now off.
@@ -505,6 +505,10 @@ mod tests {
         let c = charging_no_level();
         assert!(charging_without_level(&c));
         assert!(!charging_without_level(&r("a", "A", None)));
+        // charging but not connected is just off
+        let mut off = r("a", "A", None);
+        off.charging = true;
+        assert!(!charging_without_level(&off));
         assert!(!charging_without_level(&r("a", "A", Some(5))));
         let l = layout(&[c], &s(&["a"]), &Fake);
         // 9 + 16 + 7 + 7 (bolt) + 11 = 50: no number, no "%"
