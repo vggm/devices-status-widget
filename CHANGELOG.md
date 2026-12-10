@@ -4,6 +4,13 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ## [Unreleased]
 
+## v0.2.3 — 2026-12-10
+
+### Other
+- accept standard changelog headings in release notes
+- restructure readme and add install steps
+- add architecture diagram
+
 ## [0.2.2] — 2026-12-10
 
 ### Added
