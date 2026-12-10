@@ -17,9 +17,9 @@ use dsw_shell::window;
 use dsw_system::autostart::{self, APP_NAME};
 use dsw_system::config::{default_path, load_config, migrate_legacy_default, save_config, Config};
 use dsw_system::{install, os_lang, reg, shortcut};
-use windows::core::HSTRING;
+use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, MessageBoxW, SetForegroundWindow, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
 
 use crate::host::{self, Handler, SingleInstance};
 use crate::menu::{self, MenuChoice};
@@ -330,6 +330,7 @@ impl App {
             let mut st = self.st.borrow_mut();
             st.cfg.visible = None;
             st.auto_visible = true;
+            st.visible.clear(); // adopt_detected only adds: start from nothing
             if let Err(e) = save_config(&st.cfg, &st.cfg_path) {
                 logfile::write(&format!("saving config failed: {e:?}"));
             }
@@ -341,15 +342,19 @@ impl App {
     /// is held across it; a second request while it is open does nothing.
     fn choose_devices(&self) {
         if self.picker_open.replace(true) {
+            // Already open: bring it to the front.
+            // SAFETY: plain Win32 calls with a static class name.
+            unsafe {
+                if let Ok(h) = FindWindowW(w!("DevicesStatusWidgetPicker"), None) {
+                    let _ = SetForegroundWindow(h);
+                }
+            }
             return;
         }
         let (lang, preticked) = {
             let st = self.st.borrow();
-            let ids: Vec<(String, String)> = view::menu_entries(&Self::all_readings(&st), &st.visible)
-                .into_iter()
-                .filter(|(id, _)| st.visible.contains(id))
-                .collect();
-            (st.lang(), ids)
+            let entries = view::menu_entries(&Self::all_readings(&st), &st.visible);
+            (st.lang(), view::preticked(&st.visible, &entries))
         };
         // Refresh quickly while the window is open, and start a read now.
         host::set_timer(self.msg_hwnd, host::TIMER_SLOW, PICKER_SLOW_MS);
@@ -367,27 +372,25 @@ impl App {
         }
     }
 
-    /// Asks for confirmation and starts the uninstaller, which stops this widget itself.
+    /// Starts the uninstaller, which asks for confirmation and stops this widget itself.
     fn uninstall(&self) {
         let (lang, exe) = {
             let st = self.st.borrow();
             (st.lang(), st.exe.clone())
         };
-        // SAFETY: both strings outlive the call; no owner window (the strip is a taskbar child).
-        let answer = unsafe {
-            MessageBoxW(None, &HSTRING::from(tr(lang, Text::UninstallConfirm)), &HSTRING::from(TITLE), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND)
-        };
-        if answer != IDYES {
-            return;
-        }
         use std::os::windows::process::CommandExt;
         let spawned = std::process::Command::new(&exe)
-            .args(["--uninstall", "--quiet"])
+            .arg("--uninstall")
             .current_dir(std::env::temp_dir())
             .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
             .spawn();
         if let Err(e) = spawned {
             logfile::write(&format!("uninstall: could not start: {e}"));
+            let text = format!("{}\n{e}", tr(lang, Text::UninstallError));
+            // SAFETY: both strings outlive the call; no owner window (the strip is a taskbar child).
+            unsafe {
+                MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(TITLE), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+            }
         }
     }
 
@@ -707,7 +710,8 @@ pub fn run(register: bool) -> i32 {
     let auto_visible = cfg.visible.is_none();
     let visible = cfg.visible.clone().unwrap_or_default();
     let exe = std::env::current_exe().unwrap_or_default();
-    if register && !reg::key_exists(install::UNINSTALL_KEY) {
+    let in_install_folder = autostart::same_path(&exe.to_string_lossy(), &install::installed_exe().to_string_lossy());
+    if register && in_install_folder && !reg::key_exists(install::UNINSTALL_KEY) {
         if let Err(e) = install::write_uninstall_key(&exe, env!("CARGO_PKG_VERSION")) {
             logfile::write(&format!("registering the Apps entry failed: {e}"));
         }
