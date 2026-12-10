@@ -10,12 +10,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use dsw_core::i18n::{Lang, Language};
 use dsw_core::Reading;
-use dsw_hyperx::{query_hyperx, HyperxState, SystemHid};
-use dsw_logitech::{listen_events, query_logitech, LogitechState, SystemClock, LISTEN_RETRY};
+use dsw_hyperx::{HyperxState, SystemHid};
+use dsw_logitech::{listen_events, LogitechState, SystemClock, LISTEN_RETRY};
 use dsw_shell::placement::{self, Span, DEFAULT_MARGIN};
 use dsw_shell::window;
 use dsw_system::autostart::{self, APP_NAME};
-use dsw_system::bluetooth::{dedupe, read_bt_devices};
 use dsw_system::config::{default_path, load_config, migrate_legacy_default, save_config, Config};
 use dsw_system::os_lang;
 use windows::Win32::Foundation::HWND;
@@ -23,6 +22,7 @@ use windows::Win32::Foundation::HWND;
 use crate::host::{self, Handler, SingleInstance};
 use crate::menu::{self, MenuChoice};
 use crate::reader::Reader;
+use crate::readers::{merge_readings, read_fast, read_slow};
 use crate::summary::{summary, ChangeGate};
 use crate::tooltip::{TipAction, TipTracker};
 use crate::view::{self, Layout, Renderer};
@@ -32,42 +32,8 @@ use crate::logfile;
 const WAIT_SLOW: Duration = Duration::from_secs(4);
 /// Margin so a read waiting at the SystemHid gate (up to 4 s) is not cut short on exit.
 const WAIT_FAST: Duration = Duration::from_secs(5);
-/// Time the HyperX headset has to answer a battery request.
-const HYPERX_TIMEOUT_MS: i32 = 1500;
 const WINDOW_CLASS: &str = "DevicesStatusWidgetWnd";
 const MSG_CLASS: &str = "DevicesStatusWidgetMsg";
-
-/// `dedupe(slow + fast)`.
-pub fn merge_readings(slow: &[Reading], fast: Option<&Reading>) -> Vec<Reading> {
-    let mut v: Vec<Reading> = slow.to_vec();
-    v.extend(fast.cloned());
-    dedupe(v)
-}
-
-fn read_slow(state: &Mutex<LogitechState>) -> Vec<Reading> {
-    let mut out = Vec::new();
-    match catch_unwind(AssertUnwindSafe(read_bt_devices)) {
-        Ok(v) => out.extend(v),
-        Err(_) => logfile::write("reader failed: bluetooth"),
-    }
-    // The lock is held during the query (up to ~4 s): the event listener waits.
-    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-    match catch_unwind(AssertUnwindSafe(|| query_logitech(&SystemHid, &mut guard))) {
-        Ok(v) => out.extend(v),
-        Err(_) => logfile::write("reader failed: logitech"),
-    }
-    out
-}
-
-fn read_fast(state: &mut HyperxState) -> Vec<Reading> {
-    match catch_unwind(AssertUnwindSafe(|| query_hyperx(&SystemHid, state, HYPERX_TIMEOUT_MS))) {
-        Ok(r) => vec![r],
-        Err(_) => {
-            logfile::write("HyperX reader failed");
-            vec![]
-        }
-    }
-}
 
 struct State {
     /// Drawing window (recreated if Explorer restarts).
