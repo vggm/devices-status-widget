@@ -111,6 +111,50 @@ pub fn uninstall_values(exe: &Path, version: &str, size_kb: u32) -> Vec<(&'stati
         ("EstimatedSize", RegValue::Dword(size_kb)),
     ]
 }
+/// Copies `src` to `dst` (creating the folder): to `<dst>.new` first and then renamed over `dst`,
+/// so a failure never leaves a half-written exe. On failure `<dst>.new` is removed.
+#[cfg(windows)]
+pub fn copy_exe(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let dir = dst.parent().ok_or_else(|| std::io::Error::other("no folder in the destination"))?;
+    std::fs::create_dir_all(dir)?;
+    let mut name = dst.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    let tmp = dst.with_file_name(name);
+    let result = std::fs::copy(src, &tmp).and_then(|_| std::fs::rename(&tmp, dst));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Writes the uninstall entry under `key`; the size is the exe's, rounded up to KB.
+#[cfg(windows)]
+pub fn write_uninstall_key_at(key: &str, exe: &Path, version: &str) -> std::io::Result<()> {
+    let size_kb = u32::try_from(std::fs::metadata(exe)?.len().div_ceil(1024)).unwrap_or(u32::MAX);
+    for (name, value) in uninstall_values(exe, version, size_kb) {
+        match value {
+            RegValue::Str(s) => reg::write_string(key, name, &s)?,
+            RegValue::Dword(d) => reg::write_dword(key, name, d)?,
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn write_uninstall_key(exe: &Path, version: &str) -> std::io::Result<()> {
+    write_uninstall_key_at(UNINSTALL_KEY, exe, version)
+}
+
+/// Removes the uninstall entry under `key` (a missing key is not an error).
+#[cfg(windows)]
+pub fn remove_uninstall_key_at(key: &str) -> std::io::Result<()> {
+    reg::delete_key_tree(key)
+}
+
+#[cfg(windows)]
+pub fn remove_uninstall_key() -> std::io::Result<()> {
+    remove_uninstall_key_at(UNINSTALL_KEY)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +246,47 @@ mod tests {
         let v = uninstall_values(Path::new(r"\\?\C:\a\x.exe"), "1", 1);
         assert_eq!(v[3].1, RegValue::Str(r"C:\a\x.exe".into()));
         assert_eq!(v[4].1, RegValue::Str(r"C:\a".into()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copy_exe_creates_folder_and_replaces() {
+        let root = std::env::temp_dir().join(format!("dsw-inst-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("src.exe");
+        let dst = root.join("sub").join("deeper").join(EXE_NAME);
+        std::fs::write(&src, b"first").unwrap();
+        copy_exe(&src, &dst).unwrap();
+        let first = std::fs::read(&dst).unwrap();
+        std::fs::write(&src, b"second version").unwrap();
+        copy_exe(&src, &dst).unwrap();
+        let second = std::fs::read(&dst).unwrap();
+        let left_new = dst.with_file_name(format!("{EXE_NAME}.new")).exists();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(first, b"first");
+        assert_eq!(second, b"second version");
+        assert!(!left_new);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_key_roundtrip() {
+        const KEY: &str = r"Software\DevicesStatusWidgetTest\Uninstall";
+        assert!(KEY.starts_with(r"Software\DevicesStatusWidgetTest\"));
+        let exe = std::env::current_exe().unwrap();
+        write_uninstall_key_at(KEY, &exe, "9.8.7").unwrap();
+        let version = crate::reg::read_string(KEY, "DisplayVersion");
+        let uninstall = crate::reg::read_string(KEY, "UninstallString");
+        let exists = crate::reg::key_exists(KEY);
+        remove_uninstall_key_at(KEY).unwrap();
+        let gone = !crate::reg::key_exists(KEY);
+        let again = remove_uninstall_key_at(KEY);
+        // Leave no test root behind.
+        let _ = crate::reg::delete_key_tree(r"Software\DevicesStatusWidgetTest");
+        assert_eq!(version.as_deref(), Some("9.8.7"));
+        assert!(uninstall.unwrap().ends_with("--uninstall"));
+        assert!(exists && gone);
+        assert!(again.is_ok());
     }
 }
