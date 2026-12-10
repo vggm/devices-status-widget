@@ -1,0 +1,1 @@
+//! Small HKCU registry helpers.
