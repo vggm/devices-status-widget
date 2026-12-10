@@ -413,19 +413,22 @@ impl Renderer {
         let pal = ctx.pal;
         let t = tier(r.percent);
         let s = ctx.scale;
+        // Charging with no level is "on": the on frame (pill, normal border and icon colour) with
+        // no level bar, and the bolt where the number goes.
+        let no_level = charging_without_level(r);
         unsafe {
             let rt = ctx.rt;
             rt.SetTransform(&ctx.ident);
             let d = Self::snap(ctx, lx, ly, lw, CAP_H);
             let rad = (d.3 - d.1) / 2.0;
             let pill_rr = D2D1_ROUNDED_RECT { rect: rect(d.0, d.1, d.2, d.3), radiusX: rad, radiusY: rad };
-            if t != Tier::Off {
+            if t != Tier::Off || no_level {
                 let pct = r.percent.unwrap_or(0).min(100) as f32;
                 let pill = self.d2d.CreateRoundedRectangleGeometry(&pill_rr)?;
                 ctx.brush.SetColor(&color(pal.ink(0.055)));
                 rt.FillGeometry(&pill, ctx.brush, None);
                 let fill_x1 = (d.0 + (d.2 - d.0) * pct / 100.0).round();
-                if fill_x1 > d.0 {
+                if !no_level && fill_x1 > d.0 {
                     let fill_col = match t {
                         Tier::Mid => pal.fill_mid,
                         Tier::Low => pal.fill_low,
@@ -443,7 +446,7 @@ impl Renderer {
             }
 
             let border = match t {
-                Tier::Off => pal.ink(0.14),
+                Tier::Off if !no_level => pal.ink(0.14),
                 Tier::Low => pal.border_low,
                 _ => pal.ink(0.07),
             };
@@ -454,8 +457,6 @@ impl Renderer {
             let cy = (d.1 + d.3) / 2.0 / s;
             // icon (1.5 logical px stroke: proportional to the scale)
             rt.SetTransform(&ctx.translated(x + PAD_L, cy - ICON / 2.0));
-            // Charging with no level is "on": normal icon colour, the bolt where the number goes.
-            let no_level = charging_without_level(r);
             let icol = if t == Tier::Off && !no_level { pal.off } else { pal.icon };
             self.stroke_geoms(ctx, self.icon_for(r.kind), icol, 1.5);
             rt.SetTransform(&ctx.base);
