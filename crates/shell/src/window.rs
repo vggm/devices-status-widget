@@ -238,4 +238,16 @@ mod tests {
         assert!((96..=480).contains(&dpi));
         println!("{info:?} dpi={dpi} light={}", crate::placement::taskbar_is_light());
     }
+
+    #[test]
+    fn taskbar_buttons_are_on_the_taskbar() {
+        let info = crate::placement::taskbar_info().expect("taskbar");
+        let buttons = crate::placement::taskbar_buttons().expect("UI Automation");
+        // At least Start and the tray's clock/notification buttons.
+        assert!(buttons.len() >= 2, "{buttons:?}");
+        for &(l, r) in &buttons {
+            assert!(l < r && l >= info.rect.left && r <= info.rect.right, "{l}..{r} outside {:?}", info.rect);
+        }
+        println!("{} buttons: {buttons:?}", buttons.len());
+    }
 }

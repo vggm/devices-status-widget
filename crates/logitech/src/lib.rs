@@ -1,4 +1,4 @@
-//! Battery reader for Logitech devices behind a Bolt (C547) or Unifying (C52B) receiver.
+//! Battery reader for Logitech devices behind a LIGHTSPEED, Bolt or Unifying receiver.
 //!
 //! Windows does not expose the battery of these devices (they are not Bluetooth), so it
 //! is queried over HID++ 2.0 on the vendor collection usage_page 0xFF00 / usage 0x0002
@@ -17,8 +17,13 @@ use dsw_core::hid::{HidApi, HidDevice, HidInfo};
 use dsw_core::{Kind, Reading};
 
 pub const VID: u16 = 0x046D;
-/// Bolt, Unifying.
-pub const RECEIVER_PIDS: [u16; 2] = [0xC547, 0xC52B];
+/// HID++ receivers (same list as Solaar's `base_usb.py`), in the order they are queried:
+/// LIGHTSPEED, Bolt, Unifying. Nano and 27 MHz receivers are left out (HID++ 1.0 devices).
+pub const RECEIVER_PIDS: [u16; 11] = [
+    0xC539, 0xC53A, 0xC53D, 0xC53F, 0xC541, 0xC545, 0xC547, 0xC54D, // LIGHTSPEED
+    0xC548, // Bolt
+    0xC52B, 0xC532, // Unifying
+];
 pub const USAGE_PAGE: u16 = 0xFF00;
 pub const USAGE_LONG: u16 = 0x0002;
 /// HID++ errors arrive on this collection (0x10 .. 0x8F).
@@ -454,11 +459,16 @@ struct Receiver {
 }
 
 /// One receiver per long collection; the short one (if any) of the same PID goes with it.
+/// A single enumeration of every Logitech device (each one opens all HID devices), filtered here.
 fn receivers(api: &dyn HidApi) -> Vec<Receiver> {
+    let all: Vec<HidInfo> = api
+        .enumerate(VID, 0)
+        .into_iter()
+        .filter(|d| d.vendor_id == VID && d.usage_page == USAGE_PAGE && RECEIVER_PIDS.contains(&d.product_id))
+        .collect();
     let mut out = Vec::new();
     for pid in RECEIVER_PIDS {
-        let infos: Vec<HidInfo> =
-            api.enumerate(VID, pid).into_iter().filter(|d| d.usage_page == USAGE_PAGE).collect();
+        let infos: Vec<&HidInfo> = all.iter().filter(|d| d.product_id == pid).collect();
         let short = infos.iter().find(|d| d.usage == USAGE_SHORT).map(|d| d.path.clone());
         for d in infos.iter().filter(|d| d.usage == USAGE_LONG) {
             out.push(Receiver { pid, long_path: d.path.clone(), short_path: short.clone() });
@@ -834,15 +844,20 @@ mod tests {
 
     impl HidApi for FakeApi {
         fn enumerate(&self, vendor_id: u16, product_id: u16) -> Vec<HidInfo> {
-            if vendor_id == VID && product_id == 0xC547 {
-                self.infos.clone()
-            } else {
-                Vec::new()
-            }
+            matching(&self.infos, vendor_id, product_id)
         }
         fn open(&self, path: &str) -> io::Result<Box<dyn HidDevice>> {
             (self.factory.lock().unwrap())(path)
         }
+    }
+
+    /// Like hidapi: 0 matches any vendor / product.
+    fn matching(infos: &[HidInfo], vendor_id: u16, product_id: u16) -> Vec<HidInfo> {
+        infos
+            .iter()
+            .filter(|d| (vendor_id == 0 || d.vendor_id == vendor_id) && (product_id == 0 || d.product_id == product_id))
+            .cloned()
+            .collect()
     }
 
     fn info(usage: u16, path: &str) -> HidInfo {
@@ -1081,10 +1096,49 @@ mod tests {
     }
 
     #[test]
+    fn receivers_found_with_one_enumeration() {
+        struct Counting {
+            infos: Vec<HidInfo>,
+            calls: Mutex<Vec<(u16, u16)>>,
+        }
+        impl HidApi for Counting {
+            fn enumerate(&self, v: u16, p: u16) -> Vec<HidInfo> {
+                self.calls.lock().unwrap().push((v, p));
+                matching(&self.infos, v, p)
+            }
+            fn open(&self, _: &str) -> io::Result<Box<dyn HidDevice>> {
+                Err(io::Error::other("unused"))
+            }
+        }
+        let at = |pid: u16, usage: u16, path: &str| HidInfo { product_id: pid, ..info(usage, path) };
+        let api = Counting {
+            infos: vec![
+                at(0xC52B, USAGE_LONG, "unifying-long"),
+                at(0xC548, USAGE_SHORT, "bolt-short"),
+                at(0xC548, USAGE_LONG, "bolt-long"),
+                at(0xC08D, USAGE_LONG, "wired-mouse"), // not a receiver
+                HidInfo { usage_page: 0x0001, ..at(0xC547, 0x0002, "lightspeed-mouse-input") },
+                HidInfo { vendor_id: 0x1234, ..at(0xC548, USAGE_LONG, "other-vendor") },
+            ],
+            calls: Mutex::new(Vec::new()),
+        };
+        let got: Vec<(u16, String, Option<String>)> =
+            receivers(&api).into_iter().map(|r| (r.pid, r.long_path, r.short_path)).collect();
+        assert_eq!(
+            got,
+            [
+                (0xC548, "bolt-long".to_string(), Some("bolt-short".to_string())),
+                (0xC52B, "unifying-long".to_string(), None),
+            ]
+        );
+        assert_eq!(*api.calls.lock().unwrap(), [(VID, 0)]);
+    }
+
+    #[test]
     fn budget_starts_after_enumeration() {
         let clock = FakeClock::default();
         let mut st = seeded_state();
-        // 2 PIDs x 1.5 s = 3 s of waiting while enumerating; with a 4 s budget there is still time to read.
+        // 1.5 s waiting to enumerate (a single enumeration for all receivers); 4 s budget leaves time to read.
         let api = SlowEnum { inner: api_mode(Mode::Mouse, &clock), clock: &clock, ms: 1500 };
         let out = query_logitech_with(&api, &mut st, &clock, &params(4000));
         assert_eq!(out.len(), 1);
@@ -1396,7 +1450,7 @@ mod tests {
     }
     impl HidApi for ListenApi {
         fn enumerate(&self, v: u16, p: u16) -> Vec<HidInfo> {
-            if v == VID && p == 0xC547 { self.infos.clone() } else { Vec::new() }
+            matching(&self.infos, v, p)
         }
         fn open(&self, _p: &str) -> io::Result<Box<dyn HidDevice>> {
             Err(io::Error::other("the listener must use open_untracked"))

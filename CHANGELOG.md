@@ -4,6 +4,16 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-10
+
+### Fixed
+- On a new PC (no config yet) the widget shows the devices it finds instead of two fixed ones;
+  the list is saved once devices are picked from the menu.
+- Logitech Bolt (C548) and the other LIGHTSPEED (C539, C53A, C53D, C53F, C541, C545, C54D) and
+  Unifying (C532) receivers are now read; receivers are found with a single HID enumeration.
+- The strip no longer covers the Widgets (weather) button, the Windows 10 Start button or other
+  taskbar buttons: it reads where they are (UI Automation, every 5 s) and takes the first free spot.
+
 ## [0.2.0] — 2026-12-09
 
 ### Added
