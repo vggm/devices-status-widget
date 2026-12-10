@@ -1,5 +1,6 @@
 //! The device picker window (Win32): a modal window with a checkbox list of devices, used by
 //! setup (install / update) and by "Choose devices…". Common controls v6 come from the manifest.
+use std::cell::{Cell, RefCell};
 use std::ptr::null_mut;
 
 use dsw_core::i18n::{tr, Lang, Text};
@@ -14,7 +15,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, LIST_VIEW_ITEM_FLAGS, LIST_VIEW_ITEM_STATE_FLAGS,
     LVCF_TEXT, LVCF_WIDTH, LVCOLUMNW, LVIF_STATE, LVIF_TEXT, LVITEMW, LVM_GETITEMCOUNT,
-    LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMTEXTW,
+    LVM_INSERTCOLUMNW, LVM_INSERTITEMW, LVM_SETCOLUMNWIDTH, LVM_SETITEMSTATE, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETITEMTEXTW,
     LVN_ITEMCHANGED, LVS_EX_CHECKBOXES, LVS_EX_FULLROWSELECT, LVS_REPORT, LVS_SHOWSELALWAYS, LVS_SINGLESEL,
     NMLISTVIEW, WC_LISTVIEWW,
 };
@@ -92,20 +93,20 @@ fn main_button_text(lang: Lang, mode: PickerMode) -> &'static str {
 struct State {
     lang: Lang,
     has_warning: bool,
-    model: PickerModel,
-    heading: HWND,
-    list: HWND,
-    hint: HWND,
-    warning: HWND,
-    autostart: HWND,
-    cancel: HWND,
-    ok: HWND,
-    font: HFONT,
-    dpi: u32,
+    model: RefCell<PickerModel>,
+    heading: Cell<HWND>,
+    list: Cell<HWND>,
+    hint: Cell<HWND>,
+    warning: Cell<HWND>,
+    autostart: Cell<HWND>,
+    cancel: Cell<HWND>,
+    ok: Cell<HWND>,
+    font: Cell<HFONT>,
+    dpi: Cell<u32>,
     /// True while the list is being refreshed: LVN_ITEMCHANGED must not touch the model.
-    refreshing: bool,
-    closed: bool,
-    outcome: Option<PickerOutcome>,
+    refreshing: Cell<bool>,
+    closed: Cell<bool>,
+    outcome: RefCell<Option<PickerOutcome>>,
 }
 
 fn scale(v: i32, dpi: u32) -> i32 {
@@ -121,9 +122,11 @@ pub fn run_picker(
     poll: &mut dyn FnMut() -> Option<Vec<Reading>>,
 ) -> Option<PickerOutcome> {
     // SAFETY: plain Win32 calls on windows created and destroyed here, on this thread. `state` is
-    // owned by this function and reachable from the window procedure only through the raw pointer
-    // stored in GWLP_USERDATA, which is cleared before the box is freed; no reference to it is
-    // held across DispatchMessageW.
+    // owned by this function (leaked box, freed at the end) and reachable from the window
+    // procedure only through the raw pointer stored in GWLP_USERDATA, which is cleared before the
+    // box is freed. Everything uses shared `&State` only: mutable fields are `Cell`/`RefCell`, and
+    // a `RefCell` borrow is never held across a Win32 call, because those can send messages
+    // (WM_NOTIFY, WM_DESTROY...) straight back into the window procedure.
     unsafe {
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -143,19 +146,19 @@ pub fn run_picker(
         let state = Box::into_raw(Box::new(State {
             lang: opts.lang,
             has_warning: opts.warning.is_some(),
-            model,
-            heading: HWND(null_mut()),
-            list: HWND(null_mut()),
-            hint: HWND(null_mut()),
-            warning: HWND(null_mut()),
-            autostart: HWND(null_mut()),
-            cancel: HWND(null_mut()),
-            ok: HWND(null_mut()),
-            font: HFONT(null_mut()),
-            dpi: 96,
-            refreshing: false,
-            closed: false,
-            outcome: None,
+            model: RefCell::new(model),
+            heading: Cell::new(HWND(null_mut())),
+            list: Cell::new(HWND(null_mut())),
+            hint: Cell::new(HWND(null_mut())),
+            warning: Cell::new(HWND(null_mut())),
+            autostart: Cell::new(HWND(null_mut())),
+            cancel: Cell::new(HWND(null_mut())),
+            ok: Cell::new(HWND(null_mut())),
+            font: Cell::new(HFONT(null_mut())),
+            dpi: Cell::new(96),
+            refreshing: Cell::new(false),
+            closed: Cell::new(false),
+            outcome: RefCell::new(None),
         }));
         // Controls need the options' text and autostart value: pass them through a second struct.
         let init = Init { state, opts };
@@ -184,7 +187,8 @@ pub fn run_picker(
         };
 
         // Size for the monitor's DPI, centre on the owner (or the monitor), then show.
-        apply_dpi(hwnd, &mut *state, GetDpiForWindow(hwnd), None);
+        let state_ref: &State = &*state;
+        apply_dpi(hwnd, state_ref, GetDpiForWindow(hwnd), None);
         center(hwnd, owner);
         let owner = owner.filter(|o| !o.0.is_null());
         if let Some(o) = owner {
@@ -192,28 +196,28 @@ pub fn run_picker(
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
-        let _ = SetFocus(Some((*state).list));
+        let _ = SetFocus(Some(state_ref.list.get()));
         SetTimer(Some(hwnd), TIMER_POLL, POLL_MS, None);
 
         let mut msg = MSG::default();
         let mut quit_code: Option<i32> = None;
-        while !(*state).closed {
+        while !state_ref.closed.get() {
             let r = GetMessageW(&mut msg, None, 0, 0).0;
             if r == 0 {
                 // A real WM_QUIT (the app is shutting down): close and pass it on.
                 quit_code = Some(msg.wParam.0 as i32);
-                close(hwnd, &mut *state, owner);
+                close(hwnd, state_ref, owner);
                 continue;
             }
             if r < 0 {
-                close(hwnd, &mut *state, owner);
+                close(hwnd, state_ref, owner);
                 break;
             }
             if msg.message == WM_TIMER && msg.hwnd == hwnd && msg.wParam.0 == TIMER_POLL {
                 if let Some(readings) = poll() {
-                    if !(*state).closed {
-                        (*state).model.update(&readings);
-                        refresh_list(&mut *state);
+                    if !state_ref.closed.get() {
+                        state_ref.model.borrow_mut().update(&readings);
+                        refresh_list(state_ref);
                     }
                 }
                 continue;
@@ -226,10 +230,9 @@ pub fn run_picker(
         }
         let _ = KillTimer(Some(hwnd), TIMER_POLL);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        let mut state = Box::from_raw(state);
-        if !state.font.0.is_null() {
-            let _ = DeleteObject(HGDIOBJ(state.font.0));
-            state.font = HFONT(null_mut());
+        let state = Box::from_raw(state);
+        if !state.font.get().0.is_null() {
+            let _ = DeleteObject(HGDIOBJ(state.font.get().0));
         }
         if let Some(code) = quit_code {
             PostQuitMessage(code);
@@ -247,12 +250,12 @@ struct Init<'a> {
 ///
 /// # Safety
 /// `hwnd` is the picker window, on its own thread.
-unsafe fn close(hwnd: HWND, state: &mut State, owner: Option<HWND>) {
+unsafe fn close(hwnd: HWND, state: &State, owner: Option<HWND>) {
     if let Some(o) = owner {
         let _ = EnableWindow(o, true);
     }
-    let _ = DestroyWindow(hwnd);
-    state.closed = true;
+    let _ = DestroyWindow(hwnd); // WM_DESTROY also sets `closed`
+    state.closed.set(true);
 }
 
 /// The owner is stored on the window to find it again from the window procedure.
@@ -273,24 +276,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_CREATE {
         let cs = &*(lparam.0 as *const CREATESTRUCTW);
         let init = &*(cs.lpCreateParams as *const Init);
-        create_controls(hwnd, &mut *init.state, init.opts);
+        create_controls(hwnd, &*init.state, init.opts);
         return LRESULT(0);
     }
     if state_ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    let state = &mut *state_ptr;
+    // Shared reference only: this procedure is re-entered by messages sent from inside our own
+    // Win32 calls, so no `&mut State` may exist.
+    let state = &*state_ptr;
     match msg {
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             match id {
                 ID_OK => {
-                    let autostart = if state.autostart.0.is_null() {
+                    let autostart = if state.autostart.get().0.is_null() {
                         None
                     } else {
-                        Some(SendMessageW(state.autostart, BM_GETCHECK, None, None).0 == 1)
+                        Some(SendMessageW(state.autostart.get(), BM_GETCHECK, None, None).0 == 1)
                     };
-                    state.outcome = Some(PickerOutcome { visible: state.model.result(), autostart });
+                    let visible = state.model.borrow().result();
+                    *state.outcome.borrow_mut() = Some(PickerOutcome { visible, autostart });
                     close(hwnd, state, owner_of(hwnd));
                 }
                 ID_CANCEL => close(hwnd, state, owner_of(hwnd)),
@@ -304,14 +310,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_NOTIFY => {
             let hdr = &*(lparam.0 as *const windows::Win32::UI::Controls::NMHDR);
-            if hdr.idFrom == ID_LIST as usize && hdr.code == LVN_ITEMCHANGED && !state.refreshing {
+            if hdr.idFrom == ID_LIST as usize && hdr.code == LVN_ITEMCHANGED && !state.refreshing.get() {
                 let nm = &*(lparam.0 as *const NMLISTVIEW);
                 let changed_state = nm.uChanged.0 & LVIF_STATE.0 != 0;
                 const IMAGE_MASK: u32 = 0xF000;
                 if changed_state && nm.iItem >= 0 && (nm.uNewState ^ nm.uOldState) & IMAGE_MASK != 0 {
                     // State image 2 = ticked, 1 = unticked.
                     let checked = (nm.uNewState & IMAGE_MASK) >> 12 == 2;
-                    state.model.set_checked(nm.iItem as usize, checked);
+                    state.model.borrow_mut().set_checked(nm.iItem as usize, checked);
                 }
             }
             LRESULT(0)
@@ -323,12 +329,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_SETFOCUS => {
-            if !state.list.0.is_null() {
-                let _ = SetFocus(Some(state.list));
+            if !state.list.get().0.is_null() {
+                let _ = SetFocus(Some(state.list.get()));
             }
             LRESULT(0)
         }
-        WM_DESTROY => LRESULT(0),
+        WM_DESTROY => {
+            state.closed.set(true);
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -359,10 +368,13 @@ unsafe fn child(
     .unwrap_or_default()
 }
 
-unsafe fn create_controls(hwnd: HWND, state: &mut State, opts: &PickerOptions) {
+/// SS_NOPREFIX: an `&` in a text shows literally.
+const SS_NOPREFIX: u32 = 0x80;
+
+unsafe fn create_controls(hwnd: HWND, state: &State, opts: &PickerOptions) {
     let lang = opts.lang;
-    state.heading = child(hwnd, w!("STATIC"), tr(lang, Text::PickerHeading), 0, 0, -1);
-    state.list = child(
+    state.heading.set(child(hwnd, w!("STATIC"), tr(lang, Text::PickerHeading), SS_NOPREFIX, 0, -1));
+    let list = child(
         hwnd,
         WC_LISTVIEWW,
         "",
@@ -370,8 +382,9 @@ unsafe fn create_controls(hwnd: HWND, state: &mut State, opts: &PickerOptions) {
         WS_EX_CLIENTEDGE.0,
         ID_LIST,
     );
+    state.list.set(list);
     SendMessageW(
-        state.list,
+        list,
         LVM_SETEXTENDEDLISTVIEWSTYLE,
         Some(WPARAM(0)),
         Some(LPARAM((LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT) as isize)),
@@ -379,14 +392,14 @@ unsafe fn create_controls(hwnd: HWND, state: &mut State, opts: &PickerOptions) {
     for (i, text) in [tr(lang, Text::PickerColumnDevice), tr(lang, Text::PickerColumnBattery)].iter().enumerate() {
         let mut t = wide(text);
         let col = LVCOLUMNW { mask: LVCF_TEXT | LVCF_WIDTH, cx: 100, pszText: PWSTR(t.as_mut_ptr()), ..Default::default() };
-        SendMessageW(state.list, LVM_INSERTCOLUMNW, Some(WPARAM(i)), Some(LPARAM(&col as *const _ as isize)));
+        SendMessageW(list, LVM_INSERTCOLUMNW, Some(WPARAM(i)), Some(LPARAM(&col as *const _ as isize)));
     }
-    state.hint = child(hwnd, w!("STATIC"), "", 0, 0, -1);
+    state.hint.set(child(hwnd, w!("STATIC"), "", SS_NOPREFIX, 0, -1));
     if let Some(warning) = &opts.warning {
-        state.warning = child(hwnd, w!("STATIC"), warning, 0, 0, -1);
+        state.warning.set(child(hwnd, w!("STATIC"), warning, SS_NOPREFIX, 0, -1));
     }
     if let Some(initial) = opts.autostart {
-        state.autostart = child(
+        let cb = child(
             hwnd,
             w!("BUTTON"),
             tr(lang, Text::MenuStartWithWindows),
@@ -394,33 +407,37 @@ unsafe fn create_controls(hwnd: HWND, state: &mut State, opts: &PickerOptions) {
             0,
             ID_AUTOSTART,
         );
-        SendMessageW(state.autostart, BM_SETCHECK, Some(WPARAM(initial as usize)), None);
+        state.autostart.set(cb);
+        SendMessageW(cb, BM_SETCHECK, Some(WPARAM(initial as usize)), None);
     }
-    state.cancel = child(
+    state.cancel.set(child(
         hwnd,
         w!("BUTTON"),
         tr(lang, Text::ButtonCancel),
         BS_PUSHBUTTON as u32 | WS_TABSTOP.0,
         0,
         ID_CANCEL,
-    );
-    state.ok = child(
+    ));
+    state.ok.set(child(
         hwnd,
         w!("BUTTON"),
         main_button_text(lang, opts.mode),
         BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0,
         0,
         ID_OK,
-    );
+    ));
     refresh_list(state);
 }
 
 /// Adds the rows the list does not have yet, updates names and status of the others. Never
 /// changes ticks of existing rows or the order.
-unsafe fn refresh_list(state: &mut State) {
-    state.refreshing = true;
-    let count = SendMessageW(state.list, LVM_GETITEMCOUNT, None, None).0 as usize;
-    for (i, row) in state.model.rows().iter().enumerate() {
+unsafe fn refresh_list(state: &State) {
+    // Snapshot: no RefCell borrow is held across the SendMessageW calls below.
+    let rows = state.model.borrow().rows().to_vec();
+    state.refreshing.set(true);
+    let list = state.list.get();
+    let count = SendMessageW(list, LVM_GETITEMCOUNT, None, None).0 as usize;
+    for (i, row) in rows.iter().enumerate() {
         let mut name = wide(&row.name);
         let mut status = wide(&status_text(state.lang, row.percent));
         if i >= count {
@@ -433,16 +450,32 @@ unsafe fn refresh_list(state: &mut State) {
                 pszText: PWSTR(name.as_mut_ptr()),
                 ..Default::default()
             };
-            SendMessageW(state.list, LVM_INSERTITEMW, None, Some(LPARAM(&item as *const _ as isize)));
+            SendMessageW(list, LVM_INSERTITEMW, None, Some(LPARAM(&item as *const _ as isize)));
+            // The ListView resets the state image on insert: set the tick explicitly.
+            let tick = LVITEMW {
+                stateMask: LIST_VIEW_ITEM_STATE_FLAGS(0xF000),
+                state: LIST_VIEW_ITEM_STATE_FLAGS(image << 12),
+                ..Default::default()
+            };
+            SendMessageW(list, LVM_SETITEMSTATE, Some(WPARAM(i)), Some(LPARAM(&tick as *const _ as isize)));
+            if i == 0 {
+                // First item gets the keyboard focus, so Space ticks it.
+                let focus = LVITEMW {
+                    stateMask: LIST_VIEW_ITEM_STATE_FLAGS(3), // LVIS_FOCUSED | LVIS_SELECTED
+                    state: LIST_VIEW_ITEM_STATE_FLAGS(3),
+                    ..Default::default()
+                };
+                SendMessageW(list, LVM_SETITEMSTATE, Some(WPARAM(0)), Some(LPARAM(&focus as *const _ as isize)));
+            }
         } else {
-            set_subitem(state.list, i, 0, &mut name);
+            set_subitem(list, i, 0, &mut name);
         }
-        set_subitem(state.list, i, 1, &mut status);
+        set_subitem(list, i, 1, &mut status);
     }
-    state.refreshing = false;
-    let hint = if state.model.rows().is_empty() { Text::PickerEmpty } else { Text::PickerHint };
+    state.refreshing.set(false);
+    let hint = if rows.is_empty() { Text::PickerEmpty } else { Text::PickerHint };
     let hint = wide(tr(state.lang, hint));
-    let _ = SetWindowTextW(state.hint, PCWSTR(hint.as_ptr()));
+    let _ = SetWindowTextW(state.hint.get(), PCWSTR(hint.as_ptr()));
 }
 
 unsafe fn set_subitem(list: HWND, item: usize, sub: i32, text: &mut Vec<u16>) {
@@ -452,9 +485,9 @@ unsafe fn set_subitem(list: HWND, item: usize, sub: i32, text: &mut Vec<u16>) {
 
 /// New DPI: font, window size and control layout. `suggested` is the rectangle Windows proposes
 /// on WM_DPICHANGED; None for the first sizing.
-unsafe fn apply_dpi(hwnd: HWND, state: &mut State, dpi: u32, suggested: Option<RECT>) {
-    state.dpi = dpi.max(96);
-    let dpi = state.dpi;
+unsafe fn apply_dpi(hwnd: HWND, state: &State, dpi: u32, suggested: Option<RECT>) {
+    state.dpi.set(dpi.max(96));
+    let dpi = state.dpi.get();
 
     // System message font at this DPI.
     let mut ncm = NONCLIENTMETRICSW { cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
@@ -468,15 +501,15 @@ unsafe fn apply_dpi(hwnd: HWND, state: &mut State, dpi: u32, suggested: Option<R
     .is_ok()
     {
         let new_font = CreateFontIndirectW(&ncm.lfMessageFont);
-        for h in [state.heading, state.list, state.hint, state.warning, state.autostart, state.cancel, state.ok] {
+        for h in [&state.heading, &state.list, &state.hint, &state.warning, &state.autostart, &state.cancel, &state.ok].map(|c| c.get()) {
             if !h.0.is_null() {
                 SendMessageW(h, WM_SETFONT, Some(WPARAM(new_font.0 as usize)), Some(LPARAM(1)));
             }
         }
-        if !state.font.0.is_null() {
-            let _ = DeleteObject(HGDIOBJ(state.font.0));
+        if !state.font.get().0.is_null() {
+            let _ = DeleteObject(HGDIOBJ(state.font.get().0));
         }
-        state.font = new_font;
+        state.font.set(new_font);
     }
 
     let total_h = layout(hwnd, state);
@@ -496,9 +529,9 @@ unsafe fn apply_dpi(hwnd: HWND, state: &mut State, dpi: u32, suggested: Option<R
 }
 
 /// Places the controls for the current DPI; returns the client height needed (device pixels).
-unsafe fn layout(hwnd: HWND, state: &mut State) -> i32 {
+unsafe fn layout(hwnd: HWND, state: &State) -> i32 {
     let _ = hwnd;
-    let dpi = state.dpi;
+    let dpi = state.dpi.get();
     let s = |v: i32| scale(v, dpi);
     let inner_w = CLIENT_W - 2 * MARGIN;
     let mut y = MARGIN;
@@ -507,30 +540,30 @@ unsafe fn layout(hwnd: HWND, state: &mut State) -> i32 {
             let _ = SetWindowPos(h, None, s(x), s(y), s(w), s(hh), SWP_NOZORDER | SWP_NOACTIVATE);
         }
     };
-    place(state.heading, MARGIN, y, inner_w, 20);
+    place(state.heading.get(), MARGIN, y, inner_w, 20);
     y += 24;
-    place(state.list, MARGIN, y, inner_w, 190);
+    place(state.list.get(), MARGIN, y, inner_w, 190);
     y += 190 + 8;
-    place(state.hint, MARGIN, y, inner_w, 36);
+    place(state.hint.get(), MARGIN, y, inner_w, 36);
     y += 40;
     if state.has_warning {
-        place(state.warning, MARGIN, y, inner_w, 36);
+        place(state.warning.get(), MARGIN, y, inner_w, 36);
         y += 40;
     }
-    if !state.autostart.0.is_null() {
-        place(state.autostart, MARGIN, y, inner_w, 22);
+    if !state.autostart.get().0.is_null() {
+        place(state.autostart.get(), MARGIN, y, inner_w, 22);
         y += 28;
     }
     y += 4;
-    place(state.ok, CLIENT_W - MARGIN - BUTTON_W, y, BUTTON_W, BUTTON_H);
-    place(state.cancel, CLIENT_W - MARGIN - 2 * BUTTON_W - GAP, y, BUTTON_W, BUTTON_H);
+    place(state.ok.get(), CLIENT_W - MARGIN - BUTTON_W, y, BUTTON_W, BUTTON_H);
+    place(state.cancel.get(), CLIENT_W - MARGIN - 2 * BUTTON_W - GAP, y, BUTTON_W, BUTTON_H);
     y += BUTTON_H + MARGIN;
 
     // Columns: battery fixed, device takes the rest (minus the vertical scrollbar).
     let list_inner = s(inner_w) - 4 - scale(20, dpi);
     let battery = s(BATTERY_COL_W);
-    SendMessageW(state.list, LVM_SETCOLUMNWIDTH, Some(WPARAM(0)), Some(LPARAM((list_inner - battery) as isize)));
-    SendMessageW(state.list, LVM_SETCOLUMNWIDTH, Some(WPARAM(1)), Some(LPARAM(battery as isize)));
+    SendMessageW(state.list.get(), LVM_SETCOLUMNWIDTH, Some(WPARAM(0)), Some(LPARAM((list_inner - battery) as isize)));
+    SendMessageW(state.list.get(), LVM_SETCOLUMNWIDTH, Some(WPARAM(1)), Some(LPARAM(battery as isize)));
     s(y)
 }
 
@@ -605,5 +638,61 @@ mod tests {
         let out = run_picker(None, &opts, model, &mut poll).expect("OK returns an outcome");
         assert_eq!(out.autostart, Some(true));
         assert_eq!(out.visible, Some(vec!["a".to_string(), "b".to_string()]));
+    }
+
+    /// Finds the picker's ListView and returns (window, list).
+    unsafe fn find_list(title: Text) -> (HWND, HWND) {
+        use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
+        let title = wide(tr(Lang::En, title));
+        let hwnd = FindWindowW(CLASS, PCWSTR(title.as_ptr())).expect("picker window must exist");
+        let list = FindWindowExW(Some(hwnd), None, w!("SysListView32"), PCWSTR::null()).expect("list must exist");
+        (hwnd, list)
+    }
+
+    fn reading(id: &str, percent: u8) -> Reading {
+        let mut r = Reading::off(id, id.to_uppercase(), dsw_core::Kind::Other);
+        r.percent = Some(percent);
+        r
+    }
+
+    #[test]
+    fn a_tick_reaches_the_model_and_survives_a_refresh() {
+        use windows::Win32::UI::Controls::{LVM_GETITEMSTATE, LVM_SETITEMSTATE};
+        let opts = PickerOptions { lang: Lang::En, mode: PickerMode::Choose, autostart: None, warning: Some("a & b".into()) };
+        let mut call = 0;
+        let mut seen: Vec<bool> = Vec::new();
+        let mut poll = || {
+            call += 1;
+            // SAFETY: plain messages to the picker's own controls; the item structs outlive the calls.
+            unsafe {
+                let (hwnd, list) = find_list(Text::PickerTitleChoose);
+                match call {
+                    1 => Some(vec![reading("a", 50)]), // row 0 appears, auto-ticked
+                    2 => {
+                        // The user unticks row 0: the real LVN_ITEMCHANGED path.
+                        let item = LVITEMW {
+                            stateMask: LIST_VIEW_ITEM_STATE_FLAGS(0xF000),
+                            state: LIST_VIEW_ITEM_STATE_FLAGS(1 << 12),
+                            ..Default::default()
+                        };
+                        SendMessageW(list, LVM_SETITEMSTATE, Some(WPARAM(0)), Some(LPARAM(&item as *const _ as isize)));
+                        Some(vec![reading("a", 40), reading("b", 30)]) // refresh with a new row
+                    }
+                    _ => {
+                        let count = SendMessageW(list, LVM_GETITEMCOUNT, None, None).0 as usize;
+                        for i in 0..count {
+                            let st = SendMessageW(list, LVM_GETITEMSTATE, Some(WPARAM(i)), Some(LPARAM(0xF000))).0 as u32;
+                            seen.push((st >> 12) & 0xF == 2);
+                        }
+                        PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(ID_OK as usize), LPARAM(0)).unwrap();
+                        None
+                    }
+                }
+            }
+        };
+        let out = run_picker(None, &opts, PickerModel::new(None), &mut poll).expect("OK returns an outcome");
+        // The list shows what the model holds: row 0 unticked by the user, new row b auto-ticked.
+        assert_eq!(seen, vec![false, true]);
+        assert_eq!(out.visible, Some(vec!["b".to_string()]));
     }
 }
