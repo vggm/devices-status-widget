@@ -18,7 +18,7 @@ another app to know whether something needs charging.
 | Device | How it's read |
 |---|---|
 | Any Bluetooth device that reports its battery to Windows (controllers, earbuds, mice…) | Windows device properties |
-| Logitech mice/keyboards on a LIGHTSPEED (C547), Bolt or Unifying (C52B) receiver | HID++ 2.0 (UNIFIED_BATTERY / BATTERY_STATUS), plus live battery events |
+| Logitech mice/keyboards on a LIGHTSPEED, Bolt or Unifying receiver | HID++ 2.0 (UNIFIED_BATTERY / BATTERY_STATUS), plus live battery events |
 | HyperX Cloud Flight Wireless | Vendor HID report (battery voltage → percentage) |
 
 Other wireless headsets use their own protocols and are not supported yet — contributions welcome.
@@ -30,8 +30,8 @@ Other wireless headsets use their own protocols and are not supported yet — co
    (the "Start with Windows" entry points at the exe, so don't run it from Downloads).
 3. Run it. The executable is not signed yet, so SmartScreen will warn the first time:
    *More info → Run anyway*.
-4. Right-click the capsules to choose which devices to show, turn on **Start with Windows**, or
-   change the language.
+4. On first run it shows every device it finds. Right-click the capsules to choose which devices
+   to show, turn on **Start with Windows**, or change the language.
 
 Settings live in `%APPDATA%\DevicesStatusWidget\config.json`, the log in
 `%LOCALAPPDATA%\DevicesStatusWidget\widget.log`.
