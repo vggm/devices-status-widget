@@ -74,6 +74,8 @@ pub fn schedule_dir_removal(dir: &Path, pid: u32) -> std::io::Result<()> {
     let (program, args) = removal_command(dir, pid);
     std::process::Command::new(program)
         .args(args)
+        // Not the caller's working folder: a folder in use cannot be removed.
+        .current_dir(std::env::temp_dir())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
