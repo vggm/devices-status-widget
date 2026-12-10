@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-10
+
 ### Fixed
 - On a new PC (no config yet) the widget shows the devices it finds instead of two fixed ones;
   the list is saved once devices are picked from the menu.
