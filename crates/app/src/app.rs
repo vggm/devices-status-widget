@@ -8,21 +8,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use dsw_core::i18n::{Lang, Language};
+use dsw_core::i18n::{tr, Lang, Language, Text};
 use dsw_core::Reading;
-use dsw_hyperx::{query_hyperx, HyperxState, SystemHid};
-use dsw_logitech::{listen_events, query_logitech, LogitechState, SystemClock, LISTEN_RETRY};
+use dsw_hyperx::{HyperxState, SystemHid};
+use dsw_logitech::{listen_events, LogitechState, SystemClock, LISTEN_RETRY};
 use dsw_shell::placement::{self, Span, DEFAULT_MARGIN};
 use dsw_shell::window;
 use dsw_system::autostart::{self, APP_NAME};
-use dsw_system::bluetooth::{dedupe, read_bt_devices};
 use dsw_system::config::{default_path, load_config, migrate_legacy_default, save_config, Config};
-use dsw_system::os_lang;
+use dsw_system::{install, os_lang, reg, shortcut};
+use windows::core::HSTRING;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, MessageBoxW, SetForegroundWindow, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
 
 use crate::host::{self, Handler, SingleInstance};
 use crate::menu::{self, MenuChoice};
+use crate::picker::{PickerMode, PickerModel};
+use crate::picker_window::{run_picker, PickerOptions};
 use crate::reader::Reader;
+use crate::readers::{merge_readings, read_fast, read_slow};
 use crate::summary::{summary, ChangeGate};
 use crate::tooltip::{TipAction, TipTracker};
 use crate::view::{self, Layout, Renderer};
@@ -32,42 +36,13 @@ use crate::logfile;
 const WAIT_SLOW: Duration = Duration::from_secs(4);
 /// Margin so a read waiting at the SystemHid gate (up to 4 s) is not cut short on exit.
 const WAIT_FAST: Duration = Duration::from_secs(5);
-/// Time the HyperX headset has to answer a battery request.
-const HYPERX_TIMEOUT_MS: i32 = 1500;
 const WINDOW_CLASS: &str = "DevicesStatusWidgetWnd";
-const MSG_CLASS: &str = "DevicesStatusWidgetMsg";
-
-/// `dedupe(slow + fast)`.
-pub fn merge_readings(slow: &[Reading], fast: Option<&Reading>) -> Vec<Reading> {
-    let mut v: Vec<Reading> = slow.to_vec();
-    v.extend(fast.cloned());
-    dedupe(v)
-}
-
-fn read_slow(state: &Mutex<LogitechState>) -> Vec<Reading> {
-    let mut out = Vec::new();
-    match catch_unwind(AssertUnwindSafe(read_bt_devices)) {
-        Ok(v) => out.extend(v),
-        Err(_) => logfile::write("reader failed: bluetooth"),
-    }
-    // The lock is held during the query (up to ~4 s): the event listener waits.
-    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-    match catch_unwind(AssertUnwindSafe(|| query_logitech(&SystemHid, &mut guard))) {
-        Ok(v) => out.extend(v),
-        Err(_) => logfile::write("reader failed: logitech"),
-    }
-    out
-}
-
-fn read_fast(state: &mut HyperxState) -> Vec<Reading> {
-    match catch_unwind(AssertUnwindSafe(|| query_hyperx(&SystemHid, state, HYPERX_TIMEOUT_MS))) {
-        Ok(r) => vec![r],
-        Err(_) => {
-            logfile::write("HyperX reader failed");
-            vec![]
-        }
-    }
-}
+const TITLE: &str = "Devices Status Widget";
+/// Process creation flags: the uninstaller must outlive (and not share a console with) this widget.
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+/// The slow timer's period while the device window is open (rows refresh quickly).
+const PICKER_SLOW_MS: u32 = 5_000;
 
 struct State {
     /// Drawing window (recreated if Explorer restarts).
@@ -110,6 +85,8 @@ pub struct App {
     tip: RefCell<Option<host::Tooltip>>,
     tracker: RefCell<TipTracker>,
     in_menu: Cell<bool>,
+    /// The device window is open (its modal loop re-enters this window procedure).
+    picker_open: Cell<bool>,
     /// Result of the autostart thread (real state after `set_autostart`).
     autostart_result: Arc<Mutex<Option<bool>>>,
     autostart_busy: Arc<Mutex<bool>>,
@@ -321,8 +298,9 @@ impl App {
     }
 
     fn on_fast(&self) {
-        if let Some(first) = self.fast_reader.take().and_then(|r| r.into_iter().next()) {
-            self.st.borrow_mut().fast = Some(first);
+        if let Some(readings) = self.fast_reader.take() {
+            // No reading (the dongle is gone) clears the previous one.
+            self.st.borrow_mut().fast = readings.into_iter().next();
             self.relayout();
             self.refresh_tip();
         }
@@ -345,6 +323,76 @@ impl App {
             st.visible = ids;
         }
         self.relayout();
+    }
+
+    /// No list chosen: detected devices are shown again as they appear.
+    fn set_visible_auto(&self) {
+        {
+            let mut st = self.st.borrow_mut();
+            st.cfg.visible = None;
+            st.auto_visible = true;
+            st.visible.clear(); // adopt_detected only adds: start from nothing
+            if let Err(e) = save_config(&st.cfg, &st.cfg_path) {
+                logfile::write(&format!("saving config failed: {e:?}"));
+            }
+        }
+        self.relayout();
+    }
+
+    /// Opens the device window. It is modal with its own message loop, so no `RefCell` borrow
+    /// is held across it; a second request while it is open does nothing.
+    fn choose_devices(&self) {
+        if self.picker_open.replace(true) {
+            // Already open: bring it to the front.
+            // SAFETY: plain Win32 calls with a static class name.
+            unsafe {
+                if let Ok(h) = FindWindowW(crate::picker_window::CLASS, None) {
+                    let _ = SetForegroundWindow(h);
+                }
+            }
+            return;
+        }
+        let (lang, preticked) = {
+            let st = self.st.borrow();
+            let entries = view::menu_entries(&Self::all_readings(&st), &st.visible);
+            (st.lang(), view::preticked(&st.visible, &entries))
+        };
+        // Refresh quickly while the window is open, and start a read now.
+        host::set_timer(self.msg_hwnd, host::TIMER_SLOW, PICKER_SLOW_MS);
+        self.slow_reader.start();
+        let opts = PickerOptions { lang, mode: PickerMode::Choose, autostart: None, warning: None };
+        let mut poll = || -> Option<Vec<Reading>> { Some(Self::all_readings(&self.st.borrow())) };
+        let outcome = run_picker(None, &opts, PickerModel::new(Some(preticked)), &mut poll);
+        host::set_timer(self.msg_hwnd, host::TIMER_SLOW, host::SLOW_INTERVAL_MS);
+        self.picker_open.set(false);
+        if let Some(o) = outcome {
+            match o.visible {
+                Some(ids) => self.set_visible(ids),
+                None => self.set_visible_auto(),
+            }
+        }
+    }
+
+    /// Starts the uninstaller, which asks for confirmation and stops this widget itself.
+    fn uninstall(&self) {
+        let (lang, exe) = {
+            let st = self.st.borrow();
+            (st.lang(), st.exe.clone())
+        };
+        use std::os::windows::process::CommandExt;
+        let spawned = std::process::Command::new(&exe)
+            .arg("--uninstall")
+            .current_dir(std::env::temp_dir())
+            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+            .spawn();
+        if let Err(e) = spawned {
+            logfile::write(&format!("uninstall: could not start: {e}"));
+            let text = format!("{}\n{e}", tr(lang, Text::UninstallError));
+            // SAFETY: both strings outlive the call; no owner window (the strip is a taskbar child).
+            unsafe {
+                MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(TITLE), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+            }
+        }
     }
 
     /// Saves the chosen language setting and re-renders the texts. A save failure is logged but
@@ -463,6 +511,8 @@ impl App {
                 let current = self.st.borrow().visible.clone();
                 self.set_visible(view::toggle_visible(&current, &entries, &id, on));
             }
+            MenuChoice::ChooseDevices => self.choose_devices(),
+            MenuChoice::Uninstall => self.uninstall(),
             MenuChoice::Refresh => self.refresh(),
             MenuChoice::Autostart(on) => self.set_autostart(on),
             MenuChoice::SetLanguage(language) => self.set_language(language),
@@ -565,6 +615,8 @@ impl Handler for Dispatch {
             host::WM_LOGI_EVENT => self.0.on_logi_event(),
             host::WM_AUTOSTART_DONE => self.0.on_autostart_done(),
             host::WM_BUTTONS_DONE => self.0.on_buttons(),
+            host::WM_REMOTE_PICKER => self.0.choose_devices(),
+            host::WM_REMOTE_QUIT => host::quit(),
             _ => {}
         }
     }
@@ -609,7 +661,10 @@ fn spawn_listener(
 }
 
 /// Runs the widget until it is closed. Returns the exit code.
-pub fn run() -> i32 {
+///
+/// `register`: an installed run that lost its Apps entry (a 0.2.x user who updated by copying the
+/// exe) writes the entry and the Start-menu shortcut for this exe; never in portable runs.
+pub fn run(register: bool) -> i32 {
     let Some(_guard): Option<SingleInstance> = host::acquire_single_instance(host::MUTEX_NAME) else {
         return 0;
     };
@@ -637,7 +692,7 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    let (msg_hwnd, hwnd) = match (host::create_message_window(MSG_CLASS), window::create_layered_window(WINDOW_CLASS, Some(host::wndproc))) {
+    let (msg_hwnd, hwnd) = match (host::create_message_window(host::MSG_CLASS), window::create_layered_window(WINDOW_CLASS, Some(host::wndproc))) {
         (Ok(m), Ok(h)) => (m, h),
         (m, h) => {
             logfile::write(&format!("creating windows failed: {:?} {:?}", m.err(), h.err()));
@@ -656,6 +711,15 @@ pub fn run() -> i32 {
     let auto_visible = cfg.visible.is_none();
     let visible = cfg.visible.clone().unwrap_or_default();
     let exe = std::env::current_exe().unwrap_or_default();
+    let in_install_folder = autostart::same_path(&exe.to_string_lossy(), &install::installed_exe().to_string_lossy());
+    if register && in_install_folder && !reg::key_exists(install::UNINSTALL_KEY) {
+        if let Err(e) = install::write_uninstall_key(&exe, env!("CARGO_PKG_VERSION")) {
+            logfile::write(&format!("registering the Apps entry failed: {e}"));
+        }
+        if let Err(e) = shortcut::create_shortcut(&shortcut::start_menu_shortcut(), &exe) {
+            logfile::write(&format!("creating the Start-menu shortcut failed: {e}"));
+        }
+    }
 
     let logi = Arc::new(Mutex::new(LogitechState::default()));
     let logi_slow = Arc::clone(&logi);
@@ -707,6 +771,7 @@ pub fn run() -> i32 {
         tip: RefCell::new(host::Tooltip::new(hwnd)),
         tracker: RefCell::new(TipTracker::default()),
         in_menu: Cell::new(false),
+        picker_open: Cell::new(false),
         autostart_result: Arc::new(Mutex::new(None)),
         autostart_busy: Arc::new(Mutex::new(false)),
         fast_phased: Cell::new(false),
@@ -718,7 +783,9 @@ pub fn run() -> i32 {
     app.relayout(); // paints the initial state and places the window
     app.refresh();
     app.buttons_reader.start();
-    app.migrate_autostart();
+    if register {
+        app.migrate_autostart();
+    }
     host::set_timer(msg_hwnd, host::TIMER_SLOW, host::SLOW_INTERVAL_MS);
     host::set_timer(msg_hwnd, host::TIMER_FAST, host::FAST_PHASE_MS);
     host::set_timer(msg_hwnd, host::TIMER_WATCH, host::WATCH_INTERVAL_MS);

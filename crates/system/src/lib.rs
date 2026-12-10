@@ -1,7 +1,11 @@
 //! System part of Devices Status Widget: Bluetooth (battery), configuration, autostart.
 pub mod autostart;
 pub mod bluetooth;
+pub mod cleanup;
 pub mod config;
+pub mod install;
+pub mod reg;
+pub mod shortcut;
 
 /// The OS UI language (Windows: `GetUserDefaultUILanguage`), used to resolve `Language::Auto`.
 #[cfg(windows)]
