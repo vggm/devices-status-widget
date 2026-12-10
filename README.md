@@ -70,9 +70,9 @@ Details, crate by crate: [docs/architecture.md](docs/architecture.md).
    *More info → Run anyway*.
 3. Tick the devices you want as capsules and press **Install**. No administrator rights needed.
 
-Setup copies the exe to `%LOCALAPPDATA%\Programs\DevicesStatusWidget\`, saves your choice, turns on
-**Start with Windows** (ticked by default; untick it in the setup window if you do not want it), adds the app to *Settings → Apps* and a **Devices Status Widget** shortcut to
-the Start menu, and starts the widget. The downloaded file can be deleted afterwards. A device that
+Setup copies the exe to `%LOCALAPPDATA%\Programs\DevicesStatusWidget\`, saves your choice, sets
+**Start with Windows** (ticked by default in the setup window), adds the app to *Settings → Apps*
+and a **Devices Status Widget** shortcut to the Start menu, and starts the widget. The downloaded file can be deleted afterwards. A device that
 is not listed appears within seconds once you connect it or turn it on.
 
 ### First run
@@ -87,8 +87,9 @@ settings.
 
 ### Uninstall
 
-From *Settings → Apps*, or from the widget's menu with **Uninstall…**. It asks for confirmation and removes the program, the
-settings, the log, the Start-with-Windows entry and the shortcut.
+From *Settings → Apps*, or from the widget's menu with **Uninstall…**. It asks for confirmation and
+removes the program, the settings, the log, the Start-with-Windows entry, the Apps entry and the
+shortcut.
 
 ### Where things are
 
@@ -104,7 +105,8 @@ settings, the log, the Start-with-Windows entry and the shortcut.
 ### Troubleshooting
 
 - **A device is missing:** a Bluetooth device must show its battery under *Settings → Bluetooth &
-  devices*; a Logitech device must be connected through its receiver. Check it in the menu with **Choose devices…**.
+  devices*; a Logitech device must be connected through its receiver. Then tick it in
+  **Choose devices…**.
 - **"—" on a device:** it is off, asleep or out of range; it comes back on the next read.
 - **Anything else:** [open an issue](https://github.com/vggm/devices-status-widget/issues/new/choose)
   with the relevant lines of the log.
@@ -136,3 +138,5 @@ With Docker: `.\scripts\dev.ps1 image` once, then `.\scripts\dev.ps1 build` (the
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release.
 
 Released under the [GNU General Public License v3.0 only](LICENSE).
+
+<!-- readme-verified: 2026-12-10 @ 71d08bc -->
