@@ -39,6 +39,37 @@ reader threads ──PostMessage──▶ UI thread ──▶ layout ──▶ r
 - Everything talking to devices is **read-only**: only getters (HID++ ROOT/feature getters, the
   HyperX battery request). No settings are ever written.
 
+## Install and start modes
+
+The one exe installs, updates and uninstalls itself (no admin rights). What it does depends on how
+it is started:
+
+| Start | Result |
+|---|---|
+| Not the installed exe, no arguments | Setup window: install, or update when an install exists |
+| Installed exe, widget not running | The widget |
+| Installed exe, widget already running | The running widget opens its device window; the new process exits |
+| `--uninstall` (`--quiet`: no confirmation) | Uninstall |
+| `--portable` | The widget runs where it is, without installing |
+
+An exe counts as installed when it is the install folder's exe, the one the uninstall key points to
+or the one the Start-with-Windows value points to.
+
+Install pieces, all under the user profile: the exe in `%LOCALAPPDATA%\Programs\DevicesStatusWidget\`;
+the uninstall key `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\DevicesStatusWidget`;
+the Start-menu shortcut `Devices Status Widget.lnk`; the Run value. Uninstall also removes the
+settings and log folders; the install folder is deleted by a hidden `cmd.exe` once the process ends.
+
+Setup talks to a running widget through its message window `DevicesStatusWidgetMsg`:
+
+| Message | Effect |
+|---|---|
+| `WM_APP + 6` | Quit (as the menu's Quit) |
+| `WM_APP + 7` | Open the device window |
+
+Widgets up to 0.2.3 ignore `WM_APP + 6`: setup waits for the single-instance mutex and then
+terminates only the process owning that window. The device window polls every 5 s while open.
+
 ## Hardware notes
 
 - G502 X PLUS asleep: answers a ping after 1.0–1.6 s; empty receiver slots answer error 0x08 at
