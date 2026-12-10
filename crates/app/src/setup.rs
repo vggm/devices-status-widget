@@ -122,11 +122,12 @@ pub fn run_setup() -> i32 {
     }
     let cfg_path = default_path();
     let cfg = load_config(&cfg_path);
-    let had_visible_list = cfg.visible.is_some();
-    let lang = current_lang(&cfg);
+        let lang = current_lang(&cfg);
     let target = install::installed_exe();
 
     let update = install::install_exists();
+    // Update mode without a saved list stays automatic unless the user changes a tick.
+    let keep_automatic = update && cfg.visible.is_none();
     let mode = if update { PickerMode::Update } else { PickerMode::Install };
     let warning = install::installed_version()
         .filter(|v| install::version_newer(v, env!("CARGO_PKG_VERSION")))
@@ -181,9 +182,8 @@ pub fn run_setup() -> i32 {
 
     // 3. Save the config, keeping the language (reloaded: the file may have changed meanwhile).
     let mut cfg = load_config(&cfg_path);
-    // Automatic mode (no saved list) stays automatic unless the user changed a tick: devices that
-    // happened to be off during the setup must not be dropped for good.
-    cfg.visible = if !had_visible_list && !outcome.changed { None } else { outcome.visible };
+    // Devices that happened to be off during an automatic-mode update must not be dropped for good.
+    cfg.visible = if keep_automatic && !outcome.changed { None } else { outcome.visible };
     if let Err(e) = save_config(&cfg, &cfg_path) {
         logfile::write(&format!("setup: saving the config failed: {e}"));
         restart_previous();
