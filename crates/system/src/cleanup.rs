@@ -162,4 +162,35 @@ mod tests {
         assert!(!existing.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    /// A folder with a file held open without delete sharing is reported (once), and the folders
+    /// after it are still removed.
+    #[cfg(windows)]
+    #[test]
+    fn remove_dirs_reports_a_locked_folder_and_continues() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = std::env::temp_dir().join(format!("dsw-cleanup-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let a = base.join("a");
+        let b = base.join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("f.txt"), "x").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(a.join("locked.txt"))
+            .unwrap();
+        let msgs = remove_dirs(&[a.clone(), b.clone()]);
+        let a_exists = a.exists();
+        let b_exists = b.exists();
+        drop(held);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(msgs.len(), 1, "{msgs:?}");
+        assert!(msgs[0].starts_with(&a.display().to_string()), "{msgs:?}");
+        assert!(a_exists);
+        assert!(!b_exists);
+    }
 }
