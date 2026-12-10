@@ -298,8 +298,9 @@ impl App {
     }
 
     fn on_fast(&self) {
-        if let Some(first) = self.fast_reader.take().and_then(|r| r.into_iter().next()) {
-            self.st.borrow_mut().fast = Some(first);
+        if let Some(readings) = self.fast_reader.take() {
+            // No reading (the dongle is gone) clears the previous one.
+            self.st.borrow_mut().fast = readings.into_iter().next();
             self.relayout();
             self.refresh_tip();
         }
