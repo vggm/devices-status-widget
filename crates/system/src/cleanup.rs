@@ -1,1 +1,110 @@
 //! Removing the widget's data folders, and its install folder after the process exits.
+use std::path::{Path, PathBuf};
+
+/// The data folders removed on uninstall (roaming, local, and the legacy BateriaBarra one).
+pub fn data_dirs_in(appdata: &Path, local_appdata: &Path) -> Vec<PathBuf> {
+    vec![
+        appdata.join("DevicesStatusWidget"),
+        local_appdata.join("DevicesStatusWidget"),
+        appdata.join("BateriaBarra"),
+    ]
+}
+
+/// The data folders of the current user (`APPDATA`, `LOCALAPPDATA`).
+pub fn data_dirs() -> Vec<PathBuf> {
+    let appdata = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+    data_dirs_in(&appdata, &local)
+}
+
+/// Removes each folder; missing ones are fine. Returns one message per folder that exists
+/// and could not be removed, and keeps going after a failure.
+pub fn remove_dirs(dirs: &[PathBuf]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for dir in dirs {
+        if !dir.exists() {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_dir_all(dir) {
+            failures.push(format!("{}: {e}", dir.display()));
+        }
+    }
+    failures
+}
+
+/// The command that waits for process `pid` to exit and then deletes `dir`.
+pub fn removal_command(dir: &Path, pid: u32) -> (String, Vec<String>) {
+    let quoted = dir.display().to_string().replace('\'', "''");
+    let script = format!(
+        "Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue; \
+         Remove-Item -LiteralPath '{quoted}' -Recurse -Force -ErrorAction SilentlyContinue"
+    );
+    (
+        "powershell.exe".to_string(),
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain(std::iter::once(script))
+            .collect(),
+    )
+}
+
+/// Spawns the removal command without a console window and without waiting for it.
+#[cfg(windows)]
+pub fn schedule_dir_removal(dir: &Path, pid: u32) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let (program, args) = removal_command(dir, pid);
+    std::process::Command::new(program)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_dirs_are_the_three_folders() {
+        let d = data_dirs_in(Path::new("/r"), Path::new("/l"));
+        assert_eq!(
+            d,
+            vec![
+                Path::new("/r").join("DevicesStatusWidget"),
+                Path::new("/l").join("DevicesStatusWidget"),
+                Path::new("/r").join("BateriaBarra"),
+            ]
+        );
+    }
+
+    #[test]
+    fn removal_command_escapes_quotes() {
+        let dir = Path::new("C:\\Users\\José O'Neil\\AppData\\Local\\Programs\\DevicesStatusWidget");
+        let (prog, args) = removal_command(dir, 4242);
+        assert_eq!(prog, "powershell.exe");
+        assert_eq!(
+            &args[..5],
+            ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command"]
+        );
+        assert_eq!(
+            args[5],
+            "Wait-Process -Id 4242 -Timeout 30 -ErrorAction SilentlyContinue; Remove-Item -LiteralPath 'C:\\Users\\José O''Neil\\AppData\\Local\\Programs\\DevicesStatusWidget' -Recurse -Force -ErrorAction SilentlyContinue"
+        );
+        assert_eq!(args.len(), 6);
+    }
+
+    #[test]
+    fn remove_dirs_skips_missing_and_reports_failures() {
+        let base = std::env::temp_dir().join(format!("dsw-cleanup-test-{}", std::process::id()));
+        let existing = base.join("exists");
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::write(existing.join("f.txt"), "x").unwrap();
+        let missing = base.join("missing");
+        let msgs = remove_dirs(&[existing.clone(), missing]);
+        assert!(msgs.is_empty(), "{msgs:?}");
+        assert!(!existing.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
