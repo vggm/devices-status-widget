@@ -51,12 +51,24 @@ pub fn text_of(r: &Reading) -> String {
     }
 }
 
+/// Connected and charging but the device does not report its level: the capsule shows only the
+/// icon and the bolt.
+pub fn charging_without_level(r: &Reading) -> bool {
+    r.connected && r.percent.is_none() && r.charging
+}
+
+/// Width of the bolt, drawn where the number would be.
+pub const BOLT_W: f32 = 7.0;
+
 pub fn capsule_width(r: &Reading, m: &dyn TextMeasure) -> f32 {
+    if charging_without_level(r) {
+        return PAD_L + ICON + INNER_GAP + BOLT_W + PAD_R;
+    }
     let mut w = PAD_L + ICON + INNER_GAP + m.number_width(&text_of(r));
     if tier(r.percent) != Tier::Off {
         w += 1.0 + m.pct_width();
         if r.charging {
-            w += 4.0 + 7.0;
+            w += 4.0 + BOLT_W;
         }
     }
     w + PAD_R
@@ -215,13 +227,13 @@ pub fn toggle_visible(
     ids
 }
 
-/// Automatic mode (no list chosen yet): `visible` plus every device that reports a battery
-/// level and is not listed yet, in reading order. A device that was adopted stays listed when it
-/// goes off, like a chosen one.
+/// Automatic mode (no list chosen yet): `visible` plus every device that is connected
+/// (it reports a level, or is charging without one) and is not listed yet, in reading order. A
+/// device that was adopted stays listed when it goes off, like a chosen one.
 pub fn adopt_detected(visible: &[String], readings: &[Reading]) -> Vec<String> {
     let mut out = visible.to_vec();
     for r in readings {
-        if r.percent.is_some() && !out.contains(&r.id) {
+        if r.connected && !out.contains(&r.id) {
             out.push(r.id.clone());
         }
     }
@@ -231,11 +243,17 @@ pub fn adopt_detected(visible: &[String], readings: &[Reading]) -> Vec<String> {
 /// Tooltip text of a capsule, in `lang`: name, then either the off message or the
 /// percentage/charging line and how long ago the reading was taken.
 pub fn tooltip_text(r: &Reading, now: SystemTime, lang: Lang) -> String {
+    let ago = |r: &Reading| {
+        let secs = now.duration_since(r.read_at).map(|d| d.as_secs()).unwrap_or(0);
+        read_ago(lang, secs)
+    };
     match r.percent {
+        None if charging_without_level(r) => {
+            format!("{}\n{}\n{}", r.name, tr(lang, Text::ChargingNoLevel), ago(r))
+        }
         None => format!("{}\n{}", r.name, tr(lang, Text::OffOrDisconnected)),
         Some(p) => {
-            let secs = now.duration_since(r.read_at).map(|d| d.as_secs()).unwrap_or(0);
-            format!("{}\n{}\n{}", r.name, percent_line(lang, p, r.charging), read_ago(lang, secs))
+            format!("{}\n{}\n{}", r.name, percent_line(lang, p, r.charging), ago(r))
         }
     }
 }
@@ -441,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn adopt_detected_adds_only_devices_with_a_level() {
+    fn adopt_detected_adds_only_connected_devices() {
         let rd = [r("mouse", "Mouse", Some(40)), r("old buds", "Old Buds", None), r("pad", "Pad", Some(90))];
         assert_eq!(adopt_detected(&[], &rd), s(&["mouse", "pad"]));
         // Already listed ids keep their place, including one that is now off.
@@ -473,6 +491,43 @@ mod tests {
         assert_eq!(l.capsules[1].x, 76.0);
         assert_eq!(l.width, 127);
         assert_eq!(text_of(&l.capsules[1].reading), "—");
+    }
+
+    fn charging_no_level() -> Reading {
+        let mut c = r("a", "A", None);
+        c.charging = true;
+        c.connected = true;
+        c
+    }
+
+    #[test]
+    fn charging_without_level_has_icon_and_bolt_only() {
+        let c = charging_no_level();
+        assert!(charging_without_level(&c));
+        assert!(!charging_without_level(&r("a", "A", None)));
+        // charging but not connected is just off
+        let mut off = r("a", "A", None);
+        off.charging = true;
+        assert!(!charging_without_level(&off));
+        assert!(!charging_without_level(&r("a", "A", Some(5))));
+        let l = layout(&[c], &s(&["a"]), &Fake);
+        // 9 + 16 + 7 + 7 (bolt) + 11 = 50: no number, no "%"
+        assert_eq!(l.capsules[0].w, 50.0);
+        assert!(!l.animate);
+    }
+
+    #[test]
+    fn tooltip_charging_without_level() {
+        let now = SystemTime::now();
+        let mut c = charging_no_level();
+        c.read_at = now - std::time::Duration::from_secs(3);
+        assert_eq!(tooltip_text(&c, now, Lang::En), "A\nCharging (level shown when unplugged)\nRead 3 s ago");
+        assert_eq!(tooltip_text(&c, now, Lang::Es), "A\nCargando (el nivel se ve al desenchufar)\nLeído hace 3 s");
+    }
+
+    #[test]
+    fn adopt_detected_adopts_a_device_first_seen_charging() {
+        assert_eq!(adopt_detected(&[], &[charging_no_level()]), s(&["a"]));
     }
 
     #[test]

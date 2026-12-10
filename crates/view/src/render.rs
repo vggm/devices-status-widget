@@ -1,7 +1,7 @@
 //! Drawing of the strip with Direct2D (DC render target over a premultiplied 32-bit DIB)
 //! and DirectWrite.
 use crate::layout::{
-    battery_icon_def, icon_def, text_of, IconDef, Layout, Prim, TextMeasure,
+    battery_icon_def, charging_without_level, icon_def, text_of, IconDef, Layout, Prim, TextMeasure,
     BOLT_POINTS, CAP_H, ICON, INNER_GAP, PAD_L, PAD_V, PLACEHOLDER_W, STRIPE_BAND,
 };
 use crate::palette::{Palette, Rgba};
@@ -413,19 +413,22 @@ impl Renderer {
         let pal = ctx.pal;
         let t = tier(r.percent);
         let s = ctx.scale;
+        // Charging with no level is "on": the on frame (pill, normal border and icon colour) with
+        // no level bar, and the bolt where the number goes.
+        let no_level = charging_without_level(r);
         unsafe {
             let rt = ctx.rt;
             rt.SetTransform(&ctx.ident);
             let d = Self::snap(ctx, lx, ly, lw, CAP_H);
             let rad = (d.3 - d.1) / 2.0;
             let pill_rr = D2D1_ROUNDED_RECT { rect: rect(d.0, d.1, d.2, d.3), radiusX: rad, radiusY: rad };
-            if t != Tier::Off {
+            if t != Tier::Off || no_level {
                 let pct = r.percent.unwrap_or(0).min(100) as f32;
                 let pill = self.d2d.CreateRoundedRectangleGeometry(&pill_rr)?;
                 ctx.brush.SetColor(&color(pal.ink(0.055)));
                 rt.FillGeometry(&pill, ctx.brush, None);
                 let fill_x1 = (d.0 + (d.2 - d.0) * pct / 100.0).round();
-                if fill_x1 > d.0 {
+                if !no_level && fill_x1 > d.0 {
                     let fill_col = match t {
                         Tier::Mid => pal.fill_mid,
                         Tier::Low => pal.fill_low,
@@ -443,7 +446,7 @@ impl Renderer {
             }
 
             let border = match t {
-                Tier::Off => pal.ink(0.14),
+                Tier::Off if !no_level => pal.ink(0.14),
                 Tier::Low => pal.border_low,
                 _ => pal.ink(0.07),
             };
@@ -454,12 +457,17 @@ impl Renderer {
             let cy = (d.1 + d.3) / 2.0 / s;
             // icon (1.5 logical px stroke: proportional to the scale)
             rt.SetTransform(&ctx.translated(x + PAD_L, cy - ICON / 2.0));
-            let icol = if t == Tier::Off { pal.off } else { pal.icon };
+            let icol = if t == Tier::Off && !no_level { pal.off } else { pal.icon };
             self.stroke_geoms(ctx, self.icon_for(r.kind), icol, 1.5);
             rt.SetTransform(&ctx.base);
 
-            // number
             let tx = x + PAD_L + ICON + INNER_GAP;
+            if no_level {
+                self.paint_bolt(ctx, tx, cy)?;
+                return Ok(());
+            }
+
+            // number
             let text = text_of(r);
             let num_col = match t {
                 Tier::Off => pal.off,
@@ -757,7 +765,7 @@ fn build_icon(d2d: &ID2D1Factory, def: &IconDef) -> windows::core::Result<Vec<ID
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::layout;
+    use crate::layout::{layout, BOLT_W, PAD_R};
     use crate::palette::palette_for;
     use dsw_core::Reading;
     use std::time::SystemTime;
@@ -904,8 +912,12 @@ mod tests {
     #[test]
     fn charging_capsule() {
         let r = Renderer::new().expect("renderer");
-        let readings = vec![rd("p", Kind::Gamepad, Some(60), true), rd("c", Kind::Headset, Some(12), true)];
-        let l = layout(&readings, &ids(&["p", "c"]), &r);
+        let mut no_level = rd("h", Kind::Headset, None, true);
+        no_level.connected = true;
+        let readings = vec![rd("p", Kind::Gamepad, Some(60), true), rd("c", Kind::Headset, Some(12), true), no_level];
+        let l = layout(&readings, &ids(&["p", "c", "h"]), &r);
+        // the charging-without-level capsule is as wide as icon + bolt, with no number or "%"
+        assert_eq!(l.capsules[2].w, PAD_L + ICON + INNER_GAP + BOLT_W + PAD_R);
         assert!(l.animate);
         for (scale, tag) in [(1.0, "1x"), (3.0, "3x")] {
             for light in [false, true] {

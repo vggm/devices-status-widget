@@ -16,6 +16,8 @@ pub struct PickerRow {
     pub id: String,
     pub name: String,
     pub percent: Option<u8>,
+    /// Charging (with no `percent`: the device does not report its level while charging).
+    pub charging: bool,
     pub checked: bool,
 }
 
@@ -29,7 +31,7 @@ pub struct PickerModel {
 
 impl PickerModel {
     /// `preticked` = Some((id, name) list): those rows first, ticked, in that order; rows that
-    /// appear later start unticked. None: a row is ticked if it has a percent when it first appears.
+    /// appear later start unticked. None: a row is ticked if it is connected when it first appears.
     pub fn new(preticked: Option<Vec<(String, String)>>) -> PickerModel {
         let auto_tick = preticked.is_none();
         let mut rows: Vec<PickerRow> = Vec::new();
@@ -37,23 +39,25 @@ impl PickerModel {
             if rows.iter().any(|r| r.id == id) {
                 continue;
             }
-            rows.push(PickerRow { id, name, percent: None, checked: true });
+            rows.push(PickerRow { id, name, percent: None, charging: false, checked: true });
         }
         PickerModel { rows, auto_tick, changed: false }
     }
 
-    /// Appends unseen ids in reading order, updates name/percent of known rows; never changes ticks or order.
+    /// Appends unseen ids in reading order, updates name/percent/charging of known rows; never changes ticks or order.
     pub fn update(&mut self, readings: &[Reading]) {
         for r in readings {
             if let Some(row) = self.rows.iter_mut().find(|row| row.id == r.id) {
                 row.name = r.name.clone();
                 row.percent = r.percent;
+                row.charging = r.charging;
             } else {
                 self.rows.push(PickerRow {
                     id: r.id.clone(),
                     name: r.name.clone(),
                     percent: r.percent,
-                    checked: self.auto_tick && r.percent.is_some(),
+                    charging: r.charging,
+                    checked: self.auto_tick && r.connected,
                 });
             }
         }
@@ -123,14 +127,28 @@ mod tests {
     }
 
     #[test]
+    fn charging_without_level_is_ticked_and_marked_charging() {
+        let mut m = PickerModel::new(None);
+        let mut c = reading("hs", "HS", None);
+        c.charging = true;
+        c.connected = true;
+        m.update(&[c, reading("off", "Off", None)]);
+        assert!(m.rows()[0].checked && m.rows()[0].charging && m.rows()[0].percent.is_none());
+        assert!(!m.rows()[1].checked && !m.rows()[1].charging);
+        // Unplugged: the level is back and the row is no longer charging.
+        m.update(&[reading("hs", "HS", Some(90))]);
+        assert!(!m.rows()[0].charging && m.rows()[0].percent == Some(90));
+    }
+
+    #[test]
     fn preticked_rows_first_and_ticked() {
         let mut m = PickerModel::new(Some(vec![("x".into(), "X".into())]));
         m.update(&[reading("y", "Y", Some(80))]);
         assert_eq!(
             m.rows(),
             &[
-                PickerRow { id: "x".into(), name: "X".into(), percent: None, checked: true },
-                PickerRow { id: "y".into(), name: "Y".into(), percent: Some(80), checked: false },
+                PickerRow { id: "x".into(), name: "X".into(), percent: None, charging: false, checked: true },
+                PickerRow { id: "y".into(), name: "Y".into(), percent: Some(80), charging: false, checked: false },
             ]
         );
     }

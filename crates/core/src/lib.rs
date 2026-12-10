@@ -176,6 +176,8 @@ pub mod i18n {
         OffOrDisconnected,
         Charging,
         NotCharging,
+        /// Tooltip line of a device that is charging and does not report its level.
+        ChargingNoLevel,
         /// Context-menu entry that reopens the device picker.
         MenuChooseDevices,
         MenuUninstall,
@@ -189,6 +191,8 @@ pub mod i18n {
         PickerColumnBattery,
         /// Battery cell of a device that is off.
         PickerOff,
+        /// Battery cell of a device that is charging and does not report its level.
+        PickerCharging,
         ButtonInstall,
         ButtonUpdate,
         ButtonSave,
@@ -227,6 +231,8 @@ pub mod i18n {
             (Lang::Es, Charging) => "cargando",
             (Lang::En, NotCharging) => "not charging",
             (Lang::Es, NotCharging) => "sin cargar",
+            (Lang::En, ChargingNoLevel) => "Charging (level shown when unplugged)",
+            (Lang::Es, ChargingNoLevel) => "Cargando (el nivel se ve al desenchufar)",
             (Lang::En, MenuChooseDevices) => "Choose devices…",
             (Lang::Es, MenuChooseDevices) => "Elegir dispositivos…",
             (Lang::En, MenuUninstall) => "Uninstall…",
@@ -255,6 +261,8 @@ pub mod i18n {
             (Lang::Es, PickerColumnBattery) => "Batería",
             (Lang::En, PickerOff) => "off",
             (Lang::Es, PickerOff) => "apagado",
+            (Lang::En, PickerCharging) => "charging",
+            (Lang::Es, PickerCharging) => "cargando",
             (Lang::En, ButtonInstall) => "Install",
             (Lang::Es, ButtonInstall) => "Instalar",
             (Lang::En, ButtonUpdate) => "Update",
@@ -380,6 +388,8 @@ mod tests {
             PickerColumnDevice,
             PickerColumnBattery,
             PickerOff,
+            PickerCharging,
+            ChargingNoLevel,
             ButtonInstall,
             ButtonUpdate,
             ButtonSave,
