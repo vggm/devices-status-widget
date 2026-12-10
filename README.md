@@ -64,55 +64,42 @@ Details, crate by crate: [docs/architecture.md](docs/architecture.md).
 
 ### Install
 
-**With PowerShell** (downloads the latest release, checks its checksum and starts it):
-
-```powershell
-$ProgressPreference = 'SilentlyContinue'
-$dir  = "$env:LOCALAPPDATA\Programs\DevicesStatusWidget"
-$exe  = "$dir\devices-status-widget.exe"
-$base = 'https://github.com/vggm/devices-status-widget/releases/latest/download'
-New-Item -ItemType Directory -Force $dir | Out-Null
-Invoke-WebRequest "$base/devices-status-widget.exe" -OutFile $exe
-Invoke-WebRequest "$base/devices-status-widget.exe.sha256" -OutFile "$exe.sha256"
-$sum = (Get-Content "$exe.sha256").Split(' ')[0]
-if ((Get-FileHash $exe).Hash -ne $sum) { Remove-Item $exe; throw 'Checksum mismatch' }
-Start-Process $exe
-```
-
-**By hand:**
-
 1. Download `devices-status-widget.exe` from the [latest release](https://github.com/vggm/devices-status-widget/releases/latest).
-2. Move it to a folder it can stay in, e.g. `%LOCALAPPDATA%\Programs\DevicesStatusWidget\`
-   ("Start with Windows" points at this file, so not Downloads).
-3. Double-click it. The first time SmartScreen warns because the file is not signed:
+   Each release also has a `.sha256` file to check the download against.
+2. Open it. The first time SmartScreen warns because the file is not signed:
    *More info → Run anyway*.
+3. Tick the devices you want as capsules and press **Install**. No administrator rights needed.
+
+Setup copies the exe to `%LOCALAPPDATA%\Programs\DevicesStatusWidget\`, saves your choice, turns on
+**Start with Windows**, adds the app to *Settings → Apps* and a **Devices Status Widget** shortcut to
+the Start menu, and starts the widget. The downloaded file can be deleted afterwards. A device that
+is not listed appears within seconds once you connect it or turn it on.
 
 ### First run
 
 The capsules appear in the taskbar (in the left corner of a centered taskbar, next to the tray on a
-left-aligned one) with every device that reports a battery level.
-**Right-click** them to choose which devices to show, turn on **Start with Windows**, refresh,
-change the language or quit. Hover a capsule to see its name and when it was last read.
+left-aligned one). **Right-click** them to **Choose devices…**, turn on **Start with Windows**,
+refresh, change the language, **Uninstall…** or quit. Hover a capsule to see its name and when it
+was last read.
 
-**To update**, quit the widget from its menu and install again the same way; settings are kept.
+**To update**, open a newer `devices-status-widget.exe`: setup offers **Update** and keeps your
+settings.
 
 ### Uninstall
 
-Quit the widget from its menu, then:
-
-```powershell
-$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
-Remove-ItemProperty "$run\Run", "$run\Explorer\StartupApproved\Run" -Name DevicesStatusWidget -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\DevicesStatusWidget", "$env:APPDATA\DevicesStatusWidget", "$env:LOCALAPPDATA\DevicesStatusWidget" -ErrorAction SilentlyContinue
-```
+From *Settings → Apps*, or from the widget's menu with **Uninstall…**. It removes the program, the
+settings, the log, the Start-with-Windows entry and the shortcut.
 
 ### Where things are
 
 | What | Where |
 |---|---|
+| Program | `%LOCALAPPDATA%\Programs\DevicesStatusWidget\devices-status-widget.exe` |
 | Settings | `%APPDATA%\DevicesStatusWidget\config.json` |
 | Log | `%LOCALAPPDATA%\DevicesStatusWidget\widget.log` |
 | Start with Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `DevicesStatusWidget` |
+| Entry in Settings → Apps | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\DevicesStatusWidget` |
+| Start-menu shortcut | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Devices Status Widget.lnk` |
 
 ### Troubleshooting
 
@@ -132,7 +119,7 @@ With Docker: `.\scripts\dev.ps1 image` once, then `.\scripts\dev.ps1 build` (the
 
 | Path | Content |
 |---|---|
-| `crates/app` | The program: message loop, timers, reader threads, menu, tooltip, log |
+| `crates/app` | The program: message loop, timers, reader threads, menu, tooltip, log, installer and device window |
 | `crates/core` | Shared types (readings, device kinds, HID traits) and UI texts |
 | `crates/hyperx`, `crates/logitech` | Device protocols |
 | `crates/system` | Bluetooth battery, config file, Start with Windows |
@@ -149,5 +136,3 @@ With Docker: `.\scripts\dev.ps1 image` once, then `.\scripts\dev.ps1 build` (the
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release.
 
 Released under the [GNU General Public License v3.0 only](LICENSE).
-
-<!-- readme-verified: 2026-12-10 @ 22e3745 -->
