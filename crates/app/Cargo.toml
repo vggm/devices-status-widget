@@ -11,6 +11,9 @@ publish.workspace = true
 name = "devices-status-widget"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 dsw-core.workspace = true
 
