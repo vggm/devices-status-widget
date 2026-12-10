@@ -55,8 +55,8 @@ it is started:
 
 An exe counts as installed when it is the install folder's exe, the one the uninstall key points to
 or the one the Start-with-Windows value points to. An exe started from the install folder that finds
-the Apps entry or the shortcut missing (a 0.2.x user who updated by copying) registers them
-silently. The menu's **Uninstall…** starts `<exe> --uninstall`, which asks for confirmation.
+the Apps entry (uninstall key) missing (a 0.2.x user who updated by copying) silently registers
+it, together with the Start-menu shortcut. The menu's **Uninstall…** starts `<exe> --uninstall`, which asks for confirmation.
 
 Install pieces, all under the user profile: the exe in `%LOCALAPPDATA%\Programs\DevicesStatusWidget\`;
 the uninstall key `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\DevicesStatusWidget`;
