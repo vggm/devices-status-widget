@@ -1,4 +1,6 @@
 //! The device picker's rows: which devices are listed and which are ticked (pure logic).
+// Only the Windows picker window uses these types; the logic is tested on every platform.
+#![cfg_attr(not(windows), allow(dead_code))]
 use dsw_core::Reading;
 
 /// Which texts the picker window shows (the window itself is drawn elsewhere).
