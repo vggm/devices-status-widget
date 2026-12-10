@@ -13,6 +13,8 @@ on:
       - "refactor/**"
       - "chore/**"
       - "test/**"
+      - "hotfix/**"
+      - "release/**"
   pull_request:
   workflow_dispatch:
 
