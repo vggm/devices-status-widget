@@ -20,7 +20,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "devices-status-widget"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dsw-core",
  "dsw-hyperx",
@@ -33,11 +33,11 @@ dependencies = [
 
 [[package]]
 name = "dsw-core"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "dsw-hyperx"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dsw-core",
  "dsw-logitech",
@@ -47,7 +47,7 @@ dependencies = [
 
 [[package]]
 name = "dsw-logitech"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dsw-core",
  "dsw-hyperx",
@@ -55,14 +55,14 @@ dependencies = [
 
 [[package]]
 name = "dsw-shell"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "dsw-system"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dsw-core",
  "serde_json",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "dsw-view"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dsw-core",
  "windows",
