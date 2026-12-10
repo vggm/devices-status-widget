@@ -122,7 +122,7 @@ pub fn run_setup() -> i32 {
     }
     let cfg_path = default_path();
     let cfg = load_config(&cfg_path);
-        let lang = current_lang(&cfg);
+    let lang = current_lang(&cfg);
     let target = install::installed_exe();
 
     let update = install::install_exists();
