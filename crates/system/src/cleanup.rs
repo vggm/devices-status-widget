@@ -3,11 +3,16 @@ use std::path::{Path, PathBuf};
 
 /// The data folders removed on uninstall (roaming, local, and the legacy BateriaBarra one).
 pub fn data_dirs_in(appdata: &Path, local_appdata: &Path) -> Vec<PathBuf> {
+    // A folder whose root is not absolute (unset or empty variable) is left out, so nothing
+    // is ever removed relative to the current directory.
     vec![
         appdata.join("DevicesStatusWidget"),
         local_appdata.join("DevicesStatusWidget"),
         appdata.join("BateriaBarra"),
     ]
+    .into_iter()
+    .filter(|p| p.is_absolute())
+    .collect()
 }
 
 /// The data folders of the current user (`APPDATA`, `LOCALAPPDATA`).
@@ -22,6 +27,10 @@ pub fn data_dirs() -> Vec<PathBuf> {
 pub fn remove_dirs(dirs: &[PathBuf]) -> Vec<String> {
     let mut failures = Vec::new();
     for dir in dirs {
+        if !dir.is_absolute() {
+            failures.push(format!("{}: not an absolute path, skipped", dir.display()));
+            continue;
+        }
         if !dir.exists() {
             continue;
         }
@@ -74,17 +83,43 @@ pub fn schedule_dir_removal(dir: &Path, pid: u32) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    fn abs(name: &str) -> PathBuf {
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        Path::new(root).join(name)
+    }
+
     #[test]
     fn data_dirs_are_the_three_folders() {
-        let d = data_dirs_in(Path::new("/r"), Path::new("/l"));
+        let (r, l) = (abs("r"), abs("l"));
+        let d = data_dirs_in(&r, &l);
         assert_eq!(
             d,
             vec![
-                Path::new("/r").join("DevicesStatusWidget"),
-                Path::new("/l").join("DevicesStatusWidget"),
-                Path::new("/r").join("BateriaBarra"),
+                r.join("DevicesStatusWidget"),
+                l.join("DevicesStatusWidget"),
+                r.join("BateriaBarra"),
             ]
         );
+    }
+
+    #[test]
+    fn data_dirs_in_leaves_out_relative_roots() {
+        assert!(data_dirs_in(Path::new(""), Path::new("")).is_empty());
+        let l = abs("l");
+        assert_eq!(
+            data_dirs_in(Path::new(""), &l),
+            vec![l.join("DevicesStatusWidget")]
+        );
+    }
+
+    #[test]
+    fn remove_dirs_refuses_relative_paths() {
+        let rel = PathBuf::from(format!("dsw-rel-test-{}", std::process::id()));
+        std::fs::create_dir_all(&rel).unwrap();
+        let msgs = remove_dirs(std::slice::from_ref(&rel));
+        assert_eq!(msgs.len(), 1, "{msgs:?}");
+        assert!(rel.exists());
+        std::fs::remove_dir_all(&rel).unwrap();
     }
 
     #[test]
