@@ -4,9 +4,8 @@
 [![Latest release](https://img.shields.io/github/v/release/vggm/devices-status-widget)](https://github.com/vggm/devices-status-widget/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
-A tiny widget that lives inside the Windows 11 taskbar and shows the battery level of your
-wireless peripherals as small capsules (headset, mouse, gamepad), so you never have to open
-another app to know whether something needs charging.
+The battery level of your wireless mouse, headset and gamepad, shown as small capsules inside the
+Windows 11 taskbar.
 
 <p>
   <img src="docs/screenshot-dark.png" alt="The widget on a dark taskbar: a mouse at 74 % and a headset at 78 %">
@@ -14,96 +13,141 @@ another app to know whether something needs charging.
   <img src="docs/screenshot-light.png" alt="The widget on a light taskbar: a mouse at 74 % and a headset at 77 %">
 </p>
 
-## Features
+![Architecture](docs/architecture.svg)
 
-- **Inside the taskbar**, not floating over it: it hides with the taskbar in full-screen apps,
-  follows it when Explorer restarts and keeps clear of the taskbar's own buttons (Widgets, Start,
-  app icons).
-- **At a glance**: neutral when fine, amber at 15–30 %, red below 15 %, animated stripes and a
-  bolt while charging, "—" when a device is off. Hover a capsule for details.
-- **Live**: charging changes on Logitech devices show up within a second.
-- **Light and dark taskbars**, crisp at any display scale.
-- **English or Spanish** UI (follows the system language, or pick one in the menu).
-- **Small and private**: one ~550 kB executable, no installer or runtime, no network access, no
-  telemetry. Devices are only ever read, never configured.
+## What it does
 
-## Supported devices
+- Shows one capsule per device: an icon and the battery percentage.
+- Colours at a glance: neutral when fine, amber at 15–30 %, red below 15 %; animated stripes and
+  a bolt while charging; "—" when the device is off.
+- Lives **inside** the taskbar: it hides with it in full-screen apps, follows it when Explorer
+  restarts and keeps clear of the taskbar's own buttons (Widgets, Start, app icons).
+- Works on light and dark taskbars, at any display scale, in English or Spanish.
+- Only reads devices: it never changes a setting, has no network access and no telemetry.
 
-| Device | How it's read |
+| Device | How it is read |
 |---|---|
-| Any Bluetooth device that reports its battery to Windows (controllers, earbuds, mice…) | Windows device properties |
-| Logitech mice and keyboards on a LIGHTSPEED, Bolt or Unifying receiver | HID++ 2.0 battery features, plus live battery events |
-| HyperX Cloud Flight Wireless | Vendor HID report (battery voltage → percentage) |
+| Any Bluetooth device whose battery Windows shows (pads, earbuds, mice…) | Windows device properties |
+| Logitech mice and keyboards on a LIGHTSPEED, Bolt or Unifying receiver | HID++ 2.0, plus live battery events |
+| HyperX Cloud Flight Wireless | Vendor HID report |
 
-A Bluetooth device works if Windows shows its battery under *Settings → Bluetooth & devices*.
-Other wireless headsets use their own protocols and are not supported yet: see
-[CONTRIBUTING.md](CONTRIBUTING.md) to request or add one.
+## How it works
 
-## Install
+- Reader threads poll the devices: Bluetooth and Logitech every 60 s (Logitech also pushes
+  charging changes live), the HyperX headset every 5 s.
+- The widget is a child window of the taskbar, so Windows hides and moves it with the taskbar.
+- Every 5 s it reads where the taskbar's buttons are (UI Automation) and takes the first free spot.
+- The capsules are drawn with Direct2D at the taskbar's scale and follow its light or dark theme.
 
-Requires Windows 11 (x64).
+Details, crate by crate: [docs/architecture.md](docs/architecture.md).
 
-1. Download `devices-status-widget.exe` from the [latest release](https://github.com/vggm/devices-status-widget/releases/latest)
-   (a `.sha256` checksum is published next to it).
-2. Put it in a permanent folder, e.g. `%LOCALAPPDATA%\Programs\DevicesStatusWidget\`.
-   "Start with Windows" points at the exe, so don't run it from Downloads.
-3. Run it. The executable is not signed yet, so SmartScreen warns the first time:
+## Tech stack
+
+| Layer | Technology | Why |
+|---|---|---|
+| Language | Rust | One small executable with no runtime to install |
+| Windows integration | Win32 via `windows-rs` | Taskbar embedding, registry, SetupAPI, UI Automation |
+| Drawing | Direct2D and DirectWrite | Crisp capsules at any display scale |
+| Device access | `hidapi` | Talks to the Logitech receivers and the HyperX dongle |
+| Build | Docker image cross-compiling with MinGW, GitHub Actions | Builds with nothing but Docker on the host; releases are built from tags |
+
+## Status
+
+| | |
+|---|---|
+| Version | [Latest release](https://github.com/vggm/devices-status-widget/releases/latest), see the [CHANGELOG](CHANGELOG.md) |
+| Platform | Windows 11, x64 |
+| Signing | Not signed yet: SmartScreen warns on first run |
+| Linux | Planned: [docs/linux.md](docs/linux.md) |
+
+## Getting started
+
+### Install
+
+**With PowerShell** (downloads the latest release, checks its checksum and starts it):
+
+```powershell
+$ProgressPreference = 'SilentlyContinue'
+$dir  = "$env:LOCALAPPDATA\Programs\DevicesStatusWidget"
+$exe  = "$dir\devices-status-widget.exe"
+$base = 'https://github.com/vggm/devices-status-widget/releases/latest/download'
+New-Item -ItemType Directory -Force $dir | Out-Null
+Invoke-WebRequest "$base/devices-status-widget.exe" -OutFile $exe
+Invoke-WebRequest "$base/devices-status-widget.exe.sha256" -OutFile "$exe.sha256"
+$sum = (Get-Content "$exe.sha256").Split(' ')[0]
+if ((Get-FileHash $exe).Hash -ne $sum) { Remove-Item $exe; throw 'Checksum mismatch' }
+Start-Process $exe
+```
+
+**By hand:**
+
+1. Download `devices-status-widget.exe` from the [latest release](https://github.com/vggm/devices-status-widget/releases/latest).
+2. Move it to a folder it can stay in, e.g. `%LOCALAPPDATA%\Programs\DevicesStatusWidget\`
+   ("Start with Windows" points at this file, so not Downloads).
+3. Double-click it. The first time SmartScreen warns because the file is not signed:
    *More info → Run anyway*.
 
-On first run it shows every device it finds. **Right-click** the capsules to:
+### First run
 
-- choose which devices to show (your choice is remembered, including devices that are off),
-- refresh now,
-- turn on **Start with Windows**,
-- change the language, or quit.
+The capsules appear in the taskbar (in the left corner of a centered taskbar, next to the tray on a
+left-aligned one) with every device that reports a battery level.
+**Right-click** them to choose which devices to show, turn on **Start with Windows**, refresh,
+change the language or quit. Hover a capsule to see its name and when it was last read.
 
-To update, quit the widget from its menu and replace the exe.
+**To update**, quit the widget from its menu and install again the same way; settings are kept.
 
-## Files
+### Uninstall
+
+Quit the widget from its menu, then:
+
+```powershell
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
+Remove-ItemProperty "$run\Run", "$run\Explorer\StartupApproved\Run" -Name DevicesStatusWidget -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\DevicesStatusWidget", "$env:APPDATA\DevicesStatusWidget", "$env:LOCALAPPDATA\DevicesStatusWidget" -ErrorAction SilentlyContinue
+```
+
+### Where things are
 
 | What | Where |
 |---|---|
 | Settings | `%APPDATA%\DevicesStatusWidget\config.json` |
-| Log (rotated, small) | `%LOCALAPPDATA%\DevicesStatusWidget\widget.log` |
+| Log | `%LOCALAPPDATA%\DevicesStatusWidget\widget.log` |
 | Start with Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `DevicesStatusWidget` |
 
-**Uninstall:** turn off *Start with Windows* in the menu, quit, then delete the exe and the two
-`DevicesStatusWidget` folders above.
+### Troubleshooting
 
-## Troubleshooting
+- **A device is missing:** a Bluetooth device must show its battery under *Settings → Bluetooth &
+  devices*; a Logitech device must be connected through its receiver. Check it in the menu.
+- **"—" on a device:** it is off, asleep or out of range; it comes back on the next read.
+- **Anything else:** [open an issue](https://github.com/vggm/devices-status-widget/issues/new/choose)
+  with the relevant lines of the log.
 
-- **A device is missing:** right-click and check it in the menu; it only appears there once it
-  has been detected. Bluetooth devices need to be paired and to report their battery to Windows;
-  Logitech devices need to be on their receiver (not on a cable or Bluetooth).
-- **"—" on a device:** it is off, asleep or out of range. Logitech devices can take a minute to
-  report after waking up.
-- **Something else:** the log (see [Files](#files)) records every read and error; please attach
-  the relevant lines when [opening an issue](https://github.com/vggm/devices-status-widget/issues).
+### Build from source
 
-## Building from source
+With Docker: `.\scripts\dev.ps1 image` once, then `.\scripts\dev.ps1 build` (the exe lands in
+`dist\`). With Rust on Windows: `cargo build --release -p devices-status-widget`. More in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
-The workspace cross-compiles to Windows from a Docker image, so only Docker is needed:
+## Repository layout
 
-```powershell
-.\scripts\dev.ps1 image      # once: build the dsw-build image
-.\scripts\dev.ps1 test       # platform-independent tests (Linux)
-.\scripts\dev.ps1 checkwin   # clippy for the Windows target
-.\scripts\dev.ps1 wintest    # Windows tests, run on this PC (some read real hardware)
-.\scripts\dev.ps1 build      # dist\devices-status-widget.exe
-```
+| Path | Content |
+|---|---|
+| `crates/app` | The program: message loop, timers, reader threads, menu, tooltip, log |
+| `crates/core` | Shared types (readings, device kinds, HID traits) and UI texts |
+| `crates/hyperx`, `crates/logitech` | Device protocols |
+| `crates/system` | Bluetooth battery, config file, Start with Windows |
+| `crates/shell` | Taskbar position, theme and embedding |
+| `crates/view` | Layout and Direct2D drawing |
+| `docker/`, `scripts/` | Build image and the `dev.ps1` helper |
+| `docs/` | Architecture, Linux plan, diagram and screenshots |
 
-With a native Rust toolchain on Windows, `cargo build --release -p devices-status-widget` works
-too (that's what CI does).
+## Documentation
 
 - [docs/architecture.md](docs/architecture.md): how it works, crate by crate.
 - [docs/linux.md](docs/linux.md): the plan for a Linux version.
+- [CONTRIBUTING.md](CONTRIBUTING.md): reporting problems, requesting devices, development setup.
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release.
 
-## Contributing
+Released under the [GNU General Public License v3.0 only](LICENSE).
 
-Bug reports, device requests and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## License
-
-Devices Status Widget is free software, released under the
-[GNU General Public License v3.0 only](LICENSE).
+<!-- readme-verified: 2026-12-10 @ 22e3745 -->

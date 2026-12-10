@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "zones": [
+    { "id": "devices", "title": "Wireless devices", "x": 20, "y": 20, "w": 300, "h": 560 },
+    { "id": "pc", "title": "Windows PC", "x": 440, "y": 20, "w": 860, "h": 560 }
+  ],
+  "boxes": [
+    { "id": "logitech", "kind": "plain", "x": 60, "y": 90, "w": 220, "h": 72, "name": "Logitech mouse", "detail": "on its USB receiver" },
+    { "id": "hyperx", "kind": "plain", "x": 60, "y": 250, "w": 220, "h": 72, "name": "HyperX headset", "detail": "USB dongle" },
+    { "id": "bt", "kind": "plain", "x": 60, "y": 410, "w": 220, "h": 72, "name": "Bluetooth devices", "detail": "pads · earbuds · mice" },
+    { "id": "windows", "kind": "external", "x": 475, "y": 410, "w": 200, "h": 72, "name": "Windows", "detail": "battery property" },
+    { "id": "readers", "kind": "own", "x": 470, "y": 170, "w": 210, "h": 72, "name": "Device readers", "detail": "HID · SetupAPI" },
+    { "id": "app", "kind": "own", "x": 810, "y": 170, "w": 200, "h": 72, "name": "Widget app", "detail": "timers · menu" },
+    { "id": "config", "kind": "data", "x": 810, "y": 410, "w": 200, "h": 64, "name": "config.json", "detail": "devices · language" },
+    { "id": "renderer", "kind": "own", "x": 1080, "y": 60, "w": 200, "h": 72, "name": "Renderer", "detail": "Direct2D" },
+    { "id": "taskbar", "kind": "plain", "x": 1080, "y": 260, "w": 200, "h": 72, "name": "Windows taskbar", "detail": "Explorer" },
+    { "id": "you", "kind": "person", "x": 1135, "y": 450, "w": 90, "h": 64, "name": "You" }
+  ],
+  "arrows": [
+    { "from": "logitech", "to": "readers", "label": "HID · 60 s\n+ live events" },
+    { "from": "hyperx", "to": "readers", "label": "HID · 5 s" },
+    { "from": "bt", "to": "windows" },
+    { "from": "windows", "to": "readers" },
+    { "from": "readers", "to": "app" },
+    { "from": "app", "to": "config", "heads": "both" },
+    { "from": "app", "to": "renderer" },
+    { "from": "renderer", "to": "taskbar", "label": "child window" },
+    { "from": "taskbar", "to": "app", "label": "button positions" },
+    { "from": "you", "to": "taskbar", "label": "hover ·\nright-click" }
+  ]
+}
