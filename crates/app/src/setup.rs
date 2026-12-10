@@ -11,7 +11,7 @@ use dsw_system::config::{default_path, load_config, migrate_legacy_default, save
 use dsw_system::{cleanup, install, os_lang, reg, shortcut};
 use windows::core::HSTRING;
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDYES, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO,
+    MessageBoxW, IDYES, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO,
 };
 
 use crate::picker::{PickerMode, PickerModel};
@@ -34,7 +34,7 @@ const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 fn message(text: &str, style: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE) -> bool {
     // SAFETY: both strings outlive the call; no owner window.
-    let answer = unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(TITLE), style) };
+    let answer = unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(TITLE), style | MB_SETFOREGROUND) };
     answer == IDYES
 }
 
@@ -42,6 +42,9 @@ fn show_error(text: &str) {
     message(text, MB_OK | MB_ICONERROR);
 }
 
+fn show_warning(text: &str) {
+    message(text, MB_OK | MB_ICONWARNING);
+}
 
 /// `heading` followed by one line per item.
 fn list_message(heading: &str, items: &[String]) -> String {
@@ -66,7 +69,7 @@ fn wait_not_running(limit: Duration) -> bool {
 }
 
 /// Stops the running widget (politely, then by terminating exactly that process) and waits for it
-/// to be gone. Err = text for the user.
+/// to be gone. Err = the sentence for the user (the technical detail goes to the log only).
 fn stop_widget(lang: Lang) -> Result<(), String> {
     let result = remote::stop_running(STOP_GRACE, STOP_KILL_WAIT).and_then(|()| {
         if wait_not_running(MUTEX_WAIT) {
@@ -77,7 +80,7 @@ fn stop_widget(lang: Lang) -> Result<(), String> {
     });
     result.map_err(|detail| {
         logfile::write(&format!("could not stop the widget: {detail}"));
-        format!("{}\n{detail}", tr(lang, Text::StopWidgetFailed))
+        tr(lang, Text::StopWidgetFailed).to_string()
     })
 }
 
@@ -103,6 +106,7 @@ fn copy_with_retries(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// Starts the installed exe on its own, without arguments, detached from this process.
 fn start_installed(exe: &Path) -> std::io::Result<()> {
     std::process::Command::new(exe)
+        .current_dir(install::install_dir())
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map(|_| ())
@@ -126,11 +130,11 @@ pub fn run_setup() -> i32 {
     let warning = install::installed_version()
         .filter(|v| install::version_newer(v, env!("CARGO_PKG_VERSION")))
         .map(|v| newer_installed(lang, &v));
-    // Install: tick what is connected. Update: tick the saved list (automatic mode: what is connected).
-    let preticked = match (update, &cfg.visible) {
-        (true, Some(ids)) => Some(ids.iter().map(|id| (id.clone(), id.clone())).collect()),
-        _ => None,
-    };
+    // A saved list is always shown ticked; without one (automatic mode) the connected devices are.
+    let preticked = cfg
+        .visible
+        .as_ref()
+        .map(|ids| ids.iter().map(|id| (id.clone(), dsw_view::layout::name_from_id(id))).collect());
     let opts = PickerOptions {
         lang,
         mode,
@@ -149,17 +153,27 @@ pub fn run_setup() -> i32 {
     let want_autostart = outcome.autostart.unwrap_or(opts.autostart.unwrap_or(true));
 
     // 1. Stop the running widget (it holds the exe).
+    let was_running = remote::is_running();
     if let Err(text) = stop_widget(lang) {
-        show_error(&format!("{} {text}", tr(lang, Text::InstallError)));
+        show_error(&format!("{}\n{text}", tr(lang, Text::InstallError)));
         return 1;
     }
+    // From here a failure leaves the previous install, which must not stay stopped.
+    let restart_previous = || {
+        if was_running && target.exists() {
+            if let Err(e) = start_installed(&target) {
+                logfile::write(&format!("setup: restarting the previous widget failed: {e}"));
+            }
+        }
+    };
 
     // 2. Copy the exe (skipped if this already is the installed file).
     let src = std::env::current_exe().unwrap_or_default();
     if !same_path(&src.to_string_lossy(), &target.to_string_lossy()) {
         if let Err(e) = copy_with_retries(&src, &target) {
             logfile::write(&format!("setup: copying the exe failed: {e}"));
-            show_error(&format!("{} {e}", tr(lang, Text::InstallError)));
+            restart_previous();
+            show_error(&format!("{}\n{e}", tr(lang, Text::InstallError)));
             return 1;
         }
     }
@@ -169,7 +183,8 @@ pub fn run_setup() -> i32 {
     cfg.visible = outcome.visible;
     if let Err(e) = save_config(&cfg, &cfg_path) {
         logfile::write(&format!("setup: saving the config failed: {e}"));
-        show_error(&format!("{} {e}", tr(lang, Text::InstallError)));
+        restart_previous();
+        show_error(&format!("{}\n{e}", tr(lang, Text::InstallError)));
         return 1;
     }
 
@@ -182,24 +197,27 @@ pub fn run_setup() -> i32 {
         }
     };
     note(tr(lang, Text::MenuStartWithWindows), autostart::set_autostart(APP_NAME, want_autostart, &target));
-    note("Apps & features", install::write_uninstall_key(&target, env!("CARGO_PKG_VERSION")));
-    note("Start menu", shortcut::create_shortcut(&shortcut::start_menu_shortcut(), &target));
+    note(tr(lang, Text::AppsEntry), install::write_uninstall_key(&target, env!("CARGO_PKG_VERSION")));
+    note(tr(lang, Text::StartMenuShortcut), shortcut::create_shortcut(&shortcut::start_menu_shortcut(), &target));
 
     // 7. Start the installed widget.
     if let Err(e) = start_installed(&target) {
         logfile::write(&format!("setup: starting the widget failed: {e}"));
-        failed.push(format!("{TITLE}: {e}"));
+        failed.push(format!("{}: {e}", tr(lang, Text::StartWidgetStep)));
     }
     logfile::write("setup: done");
 
     if !failed.is_empty() {
-        show_error(&list_message(tr(lang, Text::InstallWarning), &failed));
+        show_warning(&list_message(tr(lang, Text::InstallWarning), &failed));
     }
     0
 }
 
 /// Removes the install, the settings and the shortcut. Returns the exit code.
 pub fn run_uninstall(quiet: bool) -> i32 {
+    // The shortcut and Explorer start the exe with the install folder as working folder, and a
+    // folder in use cannot be removed.
+    let _ = std::env::set_current_dir(std::env::temp_dir());
     host::set_dpi_aware();
     // No log file here: it lives in a folder this very function deletes.
     let lang = current_lang(&load_config(&default_path()));
@@ -208,7 +226,7 @@ pub fn run_uninstall(quiet: bool) -> i32 {
     }
     if let Err(text) = stop_widget(lang) {
         if !quiet {
-            show_error(&format!("{} {text}", tr(lang, Text::UninstallError)));
+            show_error(&format!("{}\n{text}", tr(lang, Text::UninstallError)));
         }
         return 1;
     }
@@ -220,10 +238,10 @@ pub fn run_uninstall(quiet: bool) -> i32 {
     }
     reg::delete_value(autostart::APPROVED_KEY, APP_NAME);
     if let Err(e) = install::remove_uninstall_key() {
-        failed.push(format!("Apps & features: {e}"));
+        failed.push(format!("{}: {e}", tr(lang, Text::AppsEntry)));
     }
     if let Err(e) = shortcut::remove_shortcut(&shortcut::start_menu_shortcut()) {
-        failed.push(format!("Start menu: {e}"));
+        failed.push(format!("{}: {e}", tr(lang, Text::StartMenuShortcut)));
     }
     failed.extend(cleanup::remove_dirs(&cleanup::data_dirs()));
     // The exe cannot delete itself while it runs: a helper removes the folder once we are gone.
