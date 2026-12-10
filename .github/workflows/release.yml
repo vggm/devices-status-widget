@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag vX.Y.Z on main → build the Windows executable and publish a GitHub release whose
-# notes are the matching "## [X.Y.Z]" section of CHANGELOG.md.
+# notes are the matching "## vX.Y.Z" (or older "## [X.Y.Z]") section of CHANGELOG.md.
 # It can also be started by hand on an existing tag: gh workflow run release.yml --ref vX.Y.Z
 on:
   push:
@@ -43,10 +43,10 @@ jobs:
           [IO.File]::WriteAllText("$PWD/dist/devices-status-widget.exe.sha256", "$hash  devices-status-widget.exe`n")
           $ver = "${{ github.ref_name }}".TrimStart('v')
           $lines = Get-Content CHANGELOG.md
-          $start = ($lines | Select-String -Pattern "^## \[$([regex]::Escape($ver))\]").LineNumber
+          $start = ($lines | Select-String -Pattern "^## \[?v?$([regex]::Escape($ver))\]?(\s|$)").LineNumber | Select-Object -First 1
           if (-not $start) { throw "CHANGELOG.md has no section for $ver" }
           $rest = $lines[$start..($lines.Count - 1)]
-          $end = ($rest | Select-String -Pattern '^## \[').LineNumber | Select-Object -First 1
+          $end = ($rest | Select-String -Pattern '^## ').LineNumber | Select-Object -First 1
           $notes = if ($end) { $rest[0..($end - 2)] } else { $rest }
           $notes | Set-Content dist/notes.md -Encoding utf8
 
