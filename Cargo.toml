@@ -3,8 +3,12 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/vggm/devices-status-widget"
+# Not published to crates.io: the program ships as an executable on GitHub releases.
+publish = false
 
 [workspace.dependencies]
 dsw-core = { path = "crates/core" }

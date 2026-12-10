@@ -30,7 +30,7 @@ pub struct TaskbarInfo {
 }
 
 impl TaskbarInfo {
-    /// Taskbar without auto-hide or monitor (the Python defaults).
+    /// Taskbar without auto-hide or monitor.
     pub const fn new(rect: Rect, aligned_left: bool, tray_left: Option<i32>) -> Self {
         TaskbarInfo { rect, aligned_left, tray_left, autohide: false, monitor: None }
     }
@@ -90,7 +90,7 @@ pub fn compute_origin(info: &TaskbarInfo, size: (i32, i32), margin: i32, buttons
     let Rect { top, bottom, .. } = info.rect;
     let (width, height) = size;
     let x = free_x(info, width, margin, buttons);
-    // div_euclid = floor integer division, like Python's `//`.
+    // div_euclid = floor integer division (also for odd or negative differences).
     let mut y = top + ((bottom - top) - height).div_euclid(2);
     if info.autohide {
         if let Some(m) = info.monitor {

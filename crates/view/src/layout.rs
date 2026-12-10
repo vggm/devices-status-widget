@@ -111,8 +111,8 @@ fn has_g_model(n: &str) -> bool {
     false
 }
 
-/// Local copy of `kind_for` from bluetooth.py (the `dsw-system` version is the official one;
-/// keep both in sync).
+/// Local copy of `dsw_system::bluetooth::kind_for` (that one is the official one; keep both in
+/// sync).
 pub fn kind_for(name: &str) -> Kind {
     let n = name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
