@@ -71,7 +71,7 @@ Details, crate by crate: [docs/architecture.md](docs/architecture.md).
 3. Tick the devices you want as capsules and press **Install**. No administrator rights needed.
 
 Setup copies the exe to `%LOCALAPPDATA%\Programs\DevicesStatusWidget\`, saves your choice, turns on
-**Start with Windows**, adds the app to *Settings → Apps* and a **Devices Status Widget** shortcut to
+**Start with Windows** (ticked by default; untick it in the setup window if you do not want it), adds the app to *Settings → Apps* and a **Devices Status Widget** shortcut to
 the Start menu, and starts the widget. The downloaded file can be deleted afterwards. A device that
 is not listed appears within seconds once you connect it or turn it on.
 
@@ -87,7 +87,7 @@ settings.
 
 ### Uninstall
 
-From *Settings → Apps*, or from the widget's menu with **Uninstall…**. It removes the program, the
+From *Settings → Apps*, or from the widget's menu with **Uninstall…**. It asks for confirmation and removes the program, the
 settings, the log, the Start-with-Windows entry and the shortcut.
 
 ### Where things are
@@ -104,7 +104,7 @@ settings, the log, the Start-with-Windows entry and the shortcut.
 ### Troubleshooting
 
 - **A device is missing:** a Bluetooth device must show its battery under *Settings → Bluetooth &
-  devices*; a Logitech device must be connected through its receiver. Check it in the menu.
+  devices*; a Logitech device must be connected through its receiver. Check it in the menu with **Choose devices…**.
 - **"—" on a device:** it is off, asleep or out of range; it comes back on the next read.
 - **Anything else:** [open an issue](https://github.com/vggm/devices-status-widget/issues/new/choose)
   with the relevant lines of the log.
@@ -122,7 +122,7 @@ With Docker: `.\scripts\dev.ps1 image` once, then `.\scripts\dev.ps1 build` (the
 | `crates/app` | The program: message loop, timers, reader threads, menu, tooltip, log, installer and device window |
 | `crates/core` | Shared types (readings, device kinds, HID traits) and UI texts |
 | `crates/hyperx`, `crates/logitech` | Device protocols |
-| `crates/system` | Bluetooth battery, config file, Start with Windows |
+| `crates/system` | Bluetooth battery, config file, Start with Windows, install pieces (folder, Apps entry, shortcut, cleanup) |
 | `crates/shell` | Taskbar position, theme and embedding |
 | `crates/view` | Layout and Direct2D drawing |
 | `docker/`, `scripts/` | Build image and the `dev.ps1` helper |
