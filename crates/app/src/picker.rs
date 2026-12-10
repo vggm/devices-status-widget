@@ -44,7 +44,7 @@ impl PickerModel {
         PickerModel { rows, auto_tick, changed: false }
     }
 
-    /// Appends unseen ids in reading order, updates name/percent of known rows; never changes ticks or order.
+    /// Appends unseen ids in reading order, updates name/percent/charging of known rows; never changes ticks or order.
     pub fn update(&mut self, readings: &[Reading]) {
         for r in readings {
             if let Some(row) = self.rows.iter_mut().find(|row| row.id == r.id) {

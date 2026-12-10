@@ -64,7 +64,6 @@ mod tests {
         assert_eq!(summary(&[r("d", Some(50), false, false)]), "d=—");
         // connected and charging with no level: only the bolt
         assert_eq!(summary(&[r("e", None, true, true)]), "e=⚡");
-
     }
 
     #[test]
