@@ -1,5 +1,5 @@
-//! Context menu (pure logic): the entries and behaviour of the original Python
-//! `contextMenuEvent`, `_toggle_visible` and `_on_autostart`, plus the language submenu.
+//! Context menu (pure logic): one checkable entry per device, refresh, "Start with Windows", the
+//! language submenu and quit.
 use dsw_core::i18n::{native_name, tr, Lang, Language, Text};
 
 pub const CMD_REFRESH: u32 = 1;

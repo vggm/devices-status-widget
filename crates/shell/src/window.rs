@@ -215,7 +215,7 @@ mod tests {
         assert_eq!(embed(hwnd), Some(tray));
 
         assert!(push_image(hwnd, wd, ht, &img), "UpdateLayeredWindow failed");
-        // Far from the real strip of the Python version (which sits at x=12): the empty area left of center.
+        // Away from a running widget (which sits at x=12 on a centered taskbar): the empty area left of center.
         assert!(place(hwnd, 600, 10));
         assert!(push_image(hwnd, wd, ht, &img), "second delivery after place");
         std::thread::sleep(std::time::Duration::from_millis(300));

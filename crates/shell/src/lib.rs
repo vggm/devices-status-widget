@@ -1,5 +1,4 @@
-//! Taskbar, embedding of the strip and image delivery (port of
-//! `placement.py` and `embed.py`).
+//! Taskbar geometry and theme, embedding of the strip and image delivery.
 
 pub mod placement;
 #[cfg(windows)]

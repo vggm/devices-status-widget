@@ -18,7 +18,7 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
 }
 
 impl Rgba {
-    /// Simple relative luminance (0..1), like `_lum` in the Python tests.
+    /// Simple relative luminance (0..1).
     pub fn luminance(&self) -> f32 {
         (0.2126 * self.r as f32 + 0.7152 * self.g as f32 + 0.0722 * self.b as f32) / 255.0
     }

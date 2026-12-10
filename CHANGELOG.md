@@ -4,6 +4,12 @@ All notable changes to this project are documented here. Versions follow [SemVer
 
 ## [Unreleased]
 
+### Added
+- GPL-3.0 license, contributing guide and issue templates, ready for the public repository.
+
+### Changed
+- README rewritten for new users: screenshots, menu, files, uninstall and troubleshooting.
+
 ## [0.2.1] — 2026-12-10
 
 ### Fixed

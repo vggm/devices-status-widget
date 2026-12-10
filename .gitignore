@@ -1,4 +1,6 @@
 /target/
 /dist/
-# Old Python prototype and working notes (kept locally, not part of the project)
+# Local only: the first prototype and working notes
 /legacy/
+# Claude Code local settings and worktrees
+/.claude/
