@@ -4,6 +4,10 @@
 //! usage_page 0xFF53 / usage 0x0303 of interface 3, and it answers with a 20-byte
 //! report `21 FF 05 <mV high> <mV low> ...`. The other reports (volume, mute,
 //! power) arrive unsolicited and are ignored.
+//!
+//! While charging the headset does not report its level: above `CHARGING_ABOVE_MV` the voltage is
+//! the charger's. A charging headset is therefore reported as connected and charging with no
+//! percentage (`percent: None, charging: true`).
 use std::time::{Duration, Instant};
 
 use dsw_core::hid::{HidApi, HidDevice, HidInfo};
@@ -19,11 +23,29 @@ const PREFIX: [u8; 3] = [0x21, 0xFF, 0x05];
 const CHARGING_ABOVE_MV: u16 = 0x100B; // 4107
 const PLAUSIBLE_MV: std::ops::RangeInclusive<u16> = 2500..=5000;
 
-/// While charging, the value reported by the receiver does not match the discharge
-/// curve, so the last percentage seen while discharging is remembered.
+/// A not-charging reading this many points (or fewer) above the last level is a normal one;
+/// more than that, right after discharging, is the voltage of a headset that was just plugged in.
+const PLUG_IN_JUMP: u8 = 3;
+
+/// Right after plugging in, the voltage passes the curve's 100 % before it passes the charging
+/// threshold, which would show a false "full, not charging". So the last real level and whether
+/// a charging reading has been seen since are remembered.
 #[derive(Debug, Default)]
 pub struct HyperxState {
-    last_discharging_percent: Option<u8>,
+    /// Last not-charging percentage accepted as a real level.
+    last_level: Option<u8>,
+    /// A charging reading was seen since that level: the next not-charging one is a new level.
+    charged_since_level: bool,
+}
+
+impl HyperxState {
+    /// A not-charging reading far above the last level seen since the last charge.
+    fn is_plug_in_artifact(&self, percent: u8) -> bool {
+        match self.last_level {
+            Some(last) if !self.charged_since_level => percent > last.saturating_add(PLUG_IN_JUMP),
+            _ => false,
+        }
+    }
 }
 
 fn request() -> [u8; 20] {
@@ -106,17 +128,22 @@ pub fn query_hyperx(api: &dyn HidApi, state: &mut HyperxState, timeout_ms: i32) 
     }
     let timeout = Duration::from_millis(timeout_ms.max(0) as u64);
     for info in candidates {
-        if let Some((mut percent, charging)) = ask(api, &info.path, timeout) {
-            match (charging, state.last_discharging_percent) {
-                (true, Some(last)) => percent = last,
-                (false, _) => state.last_discharging_percent = Some(percent),
-                _ => {}
-            }
+        if let Some((percent, charging)) = ask(api, &info.path, timeout) {
+            // A real charging reading is the only thing that lets the level jump up afterwards.
+            state.charged_since_level |= charging;
+            let charging = charging || state.is_plug_in_artifact(percent);
+            let percent = if charging {
+                None
+            } else {
+                state.last_level = Some(percent);
+                state.charged_since_level = false;
+                Some(percent)
+            };
             return Some(Reading {
                 id: HYPERX_ID.into(),
                 name: HYPERX_NAME.into(),
                 kind: Kind::Headset,
-                percent: Some(percent),
+                percent,
                 charging,
                 connected: true,
                 read_at: std::time::SystemTime::now(),
@@ -460,20 +487,45 @@ mod tests {
     }
 
     #[test]
-    fn query_charging() {
+    fn query_charging_has_no_level() {
         let api = fake(vec![report(0x10, 0x20)]);
         let r = q(&api, &mut HyperxState::default(), 1000);
-        assert!(r.connected && r.percent == Some(100) && r.charging);
+        assert!(r.connected && r.percent.is_none() && r.charging);
     }
 
     #[test]
-    fn charging_keeps_last_discharging_percent() {
+    fn charging_never_reports_the_old_level() {
         let mut st = HyperxState::default();
-        assert_eq!(q(&fake(vec![report(0x0F, 0xC1)]), &mut st, 1000).percent, Some(100));
-        // 3800 mV discharging -> 55 %; then charging keeps 55.
+        // 3800 mV discharging -> 55 %; then charging has no level at all.
         assert_eq!(q(&fake(vec![mv(3800)]), &mut st, 1000).percent, Some(55));
         let r = q(&fake(vec![report(0x10, 0x3C)]), &mut st, 1000);
-        assert!(r.connected && r.charging && r.percent == Some(55));
+        assert!(r.connected && r.charging && r.percent.is_none());
+    }
+
+    #[test]
+    fn plug_in_false_full_reading_is_charging() {
+        let mut st = HyperxState::default();
+        // 78 %, then the voltage passes the curve's 100 % before the charging threshold.
+        let a = q(&fake(vec![mv(3880)]), &mut st, 1000);
+        assert_eq!(a.percent, Some(78));
+        let b = q(&fake(vec![mv(3960)]), &mut st, 1000); // 85 %+ (not charging by voltage)
+        assert!(b.percent.is_none() && b.charging && b.connected);
+        let c = q(&fake(vec![mv(4200)]), &mut st, 1000);
+        assert!(c.percent.is_none() && c.charging);
+        // After charging, the next not-charging reading is the new level, whatever it is.
+        let d = q(&fake(vec![mv(3960)]), &mut st, 1000);
+        assert!(!d.charging && d.percent.is_some_and(|p| p > 78));
+        // And it is stored: a repeat is accepted.
+        assert!(!q(&fake(vec![mv(3960)]), &mut st, 1000).charging);
+    }
+
+    #[test]
+    fn small_rise_while_discharging_is_accepted() {
+        let mut st = HyperxState::default();
+        let a = q(&fake(vec![mv(3800)]), &mut st, 1000).percent.unwrap(); // 55
+        // 3805 mV is a couple of points higher: not a plug-in.
+        let b = q(&fake(vec![mv(3805)]), &mut st, 1000);
+        assert!(!b.charging && b.percent.is_some_and(|p| p > a && p <= a + 3));
     }
 
     #[test]
