@@ -44,6 +44,13 @@ pub const WM_AUTOSTART_DONE: u32 = WM_APP + 3;
 pub const WM_LOGI_EVENT: u32 = WM_APP + 4;
 /// The taskbar-buttons reader has left a result.
 pub const WM_BUTTONS_DONE: u32 = WM_APP + 5;
+/// Another process (setup, uninstall) asks the widget to quit.
+pub const WM_REMOTE_QUIT: u32 = WM_APP + 6;
+/// Another process (a second launch) asks the widget to open its device picker.
+pub const WM_REMOTE_PICKER: u32 = WM_APP + 7;
+
+/// Class of the widget's message-only window, looked up by other processes.
+pub const MSG_CLASS: &str = "DevicesStatusWidgetMsg";
 
 pub const TIMER_SLOW: usize = 1;
 pub const TIMER_FAST: usize = 2;
@@ -161,7 +168,8 @@ pub unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             }
             LRESULT(0)
         }
-        WM_SLOW_DONE | WM_FAST_DONE | WM_AUTOSTART_DONE | WM_LOGI_EVENT | WM_BUTTONS_DONE => {
+        WM_SLOW_DONE | WM_FAST_DONE | WM_AUTOSTART_DONE | WM_LOGI_EVENT | WM_BUTTONS_DONE | WM_REMOTE_QUIT
+        | WM_REMOTE_PICKER => {
             if let Some(h) = handler() {
                 h.on_message(msg);
             }

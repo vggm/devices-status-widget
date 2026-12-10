@@ -97,17 +97,22 @@ fn off() -> Reading {
     Reading::off(HYPERX_ID, HYPERX_NAME, Kind::Headset)
 }
 
-/// Queries the headset. Never fails: any error returns "off".
-pub fn query_hyperx(api: &dyn HidApi, state: &mut HyperxState, timeout_ms: i32) -> Reading {
+/// Queries the headset. Never fails: any error returns "off". With no dongle at all (no matching
+/// HID device) there is nothing to report and it returns `None`.
+pub fn query_hyperx(api: &dyn HidApi, state: &mut HyperxState, timeout_ms: i32) -> Option<Reading> {
+    let candidates = candidates(api);
+    if candidates.is_empty() {
+        return None;
+    }
     let timeout = Duration::from_millis(timeout_ms.max(0) as u64);
-    for info in candidates(api) {
+    for info in candidates {
         if let Some((mut percent, charging)) = ask(api, &info.path, timeout) {
             match (charging, state.last_discharging_percent) {
                 (true, Some(last)) => percent = last,
                 (false, _) => state.last_discharging_percent = Some(percent),
                 _ => {}
             }
-            return Reading {
+            return Some(Reading {
                 id: HYPERX_ID.into(),
                 name: HYPERX_NAME.into(),
                 kind: Kind::Headset,
@@ -115,10 +120,10 @@ pub fn query_hyperx(api: &dyn HidApi, state: &mut HyperxState, timeout_ms: i32) 
                 charging,
                 connected: true,
                 read_at: std::time::SystemTime::now(),
-            };
+            });
         }
     }
-    off()
+    Some(off())
 }
 
 #[cfg(windows)]
@@ -377,6 +382,11 @@ mod tests {
         }
     }
 
+    /// `query_hyperx` for a test with a dongle present.
+    fn q(api: &dyn HidApi, state: &mut HyperxState, timeout_ms: i32) -> Reading {
+        query_hyperx(api, state, timeout_ms).expect("dongle present")
+    }
+
     #[test]
     fn slow_open_does_not_eat_the_timeout() {
         struct Slow(Fake);
@@ -390,7 +400,7 @@ mod tests {
             }
         }
         let api = Slow(fake(vec![report(0x0F, 0xCC)]));
-        let r = query_hyperx(&api, &mut HyperxState::default(), 200);
+        let r = q(&api, &mut HyperxState::default(), 200);
         assert!(r.connected && r.percent == Some(100));
     }
 
@@ -399,9 +409,20 @@ mod tests {
     }
 
     #[test]
-    fn query_no_device() {
+    fn query_no_dongle_is_no_reading() {
         let api = Fake::default();
-        let r = query_hyperx(&api, &mut HyperxState::default(), 100);
+        assert!(query_hyperx(&api, &mut HyperxState::default(), 100).is_none());
+        // A HID device of another interface is not a dongle either.
+        let mut i = info();
+        i.interface_number = 0;
+        let api = Fake { infos: vec![i], ..Default::default() };
+        assert!(query_hyperx(&api, &mut HyperxState::default(), 100).is_none());
+    }
+
+    #[test]
+    fn query_dongle_without_headset_is_off() {
+        let api = fake(vec![]);
+        let r = query_hyperx(&api, &mut HyperxState::default(), 100).unwrap();
         assert!(!r.connected && r.percent.is_none());
         assert_eq!(r.id, "hyperx-cloud-flight");
         assert_eq!(r.kind, Kind::Headset);
@@ -410,7 +431,7 @@ mod tests {
     #[test]
     fn query_no_answer() {
         let api = fake(vec![]);
-        let r = query_hyperx(&api, &mut HyperxState::default(), 300);
+        let r = q(&api, &mut HyperxState::default(), 300);
         assert!(!r.connected && r.percent.is_none());
         assert!(api.closed.load(Ordering::SeqCst) >= 1);
     }
@@ -418,7 +439,7 @@ mod tests {
     #[test]
     fn query_open_fails() {
         let api = Fake { fail_open: true, ..fake(vec![]) };
-        let r = query_hyperx(&api, &mut HyperxState::default(), 100);
+        let r = q(&api, &mut HyperxState::default(), 100);
         assert!(!r.connected && r.percent.is_none());
     }
 
@@ -427,13 +448,13 @@ mod tests {
         let mut i = info();
         i.interface_number = 0;
         let api = Fake { infos: vec![i], ..Default::default() };
-        assert!(!query_hyperx(&api, &mut HyperxState::default(), 100).connected);
+        assert!(query_hyperx(&api, &mut HyperxState::default(), 100).is_none());
     }
 
     #[test]
     fn query_skips_unsolicited_reports() {
         let api = fake(vec![vec![0x65, 0x04], vec![0x64, 0x01], report(0x0F, 0xCC)]);
-        let r = query_hyperx(&api, &mut HyperxState::default(), 1000);
+        let r = q(&api, &mut HyperxState::default(), 1000);
         assert!(r.connected && r.percent == Some(100) && !r.charging);
         assert_eq!(api.closed.load(Ordering::SeqCst), 1);
     }
@@ -441,17 +462,17 @@ mod tests {
     #[test]
     fn query_charging() {
         let api = fake(vec![report(0x10, 0x20)]);
-        let r = query_hyperx(&api, &mut HyperxState::default(), 1000);
+        let r = q(&api, &mut HyperxState::default(), 1000);
         assert!(r.connected && r.percent == Some(100) && r.charging);
     }
 
     #[test]
     fn charging_keeps_last_discharging_percent() {
         let mut st = HyperxState::default();
-        assert_eq!(query_hyperx(&fake(vec![report(0x0F, 0xC1)]), &mut st, 1000).percent, Some(100));
+        assert_eq!(q(&fake(vec![report(0x0F, 0xC1)]), &mut st, 1000).percent, Some(100));
         // 3800 mV discharging -> 55 %; then charging keeps 55.
-        assert_eq!(query_hyperx(&fake(vec![mv(3800)]), &mut st, 1000).percent, Some(55));
-        let r = query_hyperx(&fake(vec![report(0x10, 0x3C)]), &mut st, 1000);
+        assert_eq!(q(&fake(vec![mv(3800)]), &mut st, 1000).percent, Some(55));
+        let r = q(&fake(vec![report(0x10, 0x3C)]), &mut st, 1000);
         assert!(r.connected && r.charging && r.percent == Some(55));
     }
 
@@ -475,7 +496,7 @@ mod tests {
                 Ok(Box::new(Dying))
             }
         }
-        let r = query_hyperx(&A, &mut HyperxState::default(), 1000);
+        let r = q(&A, &mut HyperxState::default(), 1000);
         assert!(!r.connected && r.percent.is_none());
     }
 
@@ -483,7 +504,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_headset() {
-        let r = query_hyperx(&SystemHid, &mut HyperxState::default(), 1500);
+        let r = q(&SystemHid, &mut HyperxState::default(), 1500);
         println!("HYPERX REAL: {r:?}");
     }
 
@@ -604,7 +625,7 @@ mod tests {
                 log("slow ", format!("logitech ready: {} readings, {} ms", lg.len(), t.elapsed().as_millis()));
             }
         });
-        let r = query_hyperx(&Traced("hyper"), &mut HyperxState::default(), 1500);
+        let r = q(&Traced("hyper"), &mut HyperxState::default(), 1500);
         log("hyper", format!("RESULT {:?} {:?}", r.percent, r.connected));
         slow.join().unwrap();
         assert!(r.connected, "first HyperX reading failed");

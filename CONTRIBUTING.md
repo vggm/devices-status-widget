@@ -35,6 +35,9 @@ Desktop is the only requirement on Windows:
 A native toolchain works too: `cargo test --workspace`, `cargo clippy --workspace --all-targets`,
 `cargo build --release -p devices-status-widget`.
 
+Run development builds with `--portable` (`devices-status-widget.exe --portable`): the widget runs
+from where it is, without installing.
+
 Read [docs/architecture.md](docs/architecture.md) first: it explains the crates and the threads.
 
 ## Ground rules

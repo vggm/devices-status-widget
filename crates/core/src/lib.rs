@@ -176,6 +176,34 @@ pub mod i18n {
         OffOrDisconnected,
         Charging,
         NotCharging,
+        /// Context-menu entry that reopens the device picker.
+        MenuChooseDevices,
+        MenuUninstall,
+        PickerTitleSetup,
+        PickerTitleChoose,
+        PickerHeading,
+        PickerHint,
+        /// Shown when no device has been read yet.
+        PickerEmpty,
+        PickerColumnDevice,
+        PickerColumnBattery,
+        /// Battery cell of a device that is off.
+        PickerOff,
+        ButtonInstall,
+        ButtonUpdate,
+        ButtonSave,
+        ButtonCancel,
+        UninstallConfirm,
+        InstallError,
+        InstallWarning,
+        UninstallError,
+        StopWidgetFailed,
+        /// Name of the "Settings > Apps" entry, in a list of failed install steps.
+        AppsEntry,
+        /// Name of the Start-menu shortcut, in a list of failed install steps.
+        StartMenuShortcut,
+        /// Name of the widget's start, in a list of failed install steps.
+        StartWidgetStep,
     }
 
     pub fn tr(lang: Lang, text: Text) -> &'static str {
@@ -199,6 +227,70 @@ pub mod i18n {
             (Lang::Es, Charging) => "cargando",
             (Lang::En, NotCharging) => "not charging",
             (Lang::Es, NotCharging) => "sin cargar",
+            (Lang::En, MenuChooseDevices) => "Choose devices…",
+            (Lang::Es, MenuChooseDevices) => "Elegir dispositivos…",
+            (Lang::En, MenuUninstall) => "Uninstall…",
+            (Lang::Es, MenuUninstall) => "Desinstalar…",
+            (Lang::En, PickerTitleSetup) => "Devices Status Widget — Setup",
+            (Lang::Es, PickerTitleSetup) => "Devices Status Widget — Instalación",
+            (Lang::En, PickerTitleChoose) => "Devices Status Widget — Devices",
+            (Lang::Es, PickerTitleChoose) => "Devices Status Widget — Dispositivos",
+            (Lang::En, PickerHeading) => "Choose the devices to show in the taskbar",
+            (Lang::Es, PickerHeading) => "Elige los dispositivos que verás en la barra de tareas",
+            (Lang::En, PickerHint) => {
+                "Don't see a device? Connect it or turn it on: it appears here within a few seconds."
+            }
+            (Lang::Es, PickerHint) => {
+                "¿No ves un dispositivo? Conéctalo o enciéndelo: aparecerá aquí en unos segundos."
+            }
+            (Lang::En, PickerEmpty) => {
+                "No devices found yet. Connect or turn on the devices you want to see: they appear here within a few seconds."
+            }
+            (Lang::Es, PickerEmpty) => {
+                "Aún no hay dispositivos. Conecta o enciende los que quieras ver: aparecerán aquí en unos segundos."
+            }
+            (Lang::En, PickerColumnDevice) => "Device",
+            (Lang::Es, PickerColumnDevice) => "Dispositivo",
+            (Lang::En, PickerColumnBattery) => "Battery",
+            (Lang::Es, PickerColumnBattery) => "Batería",
+            (Lang::En, PickerOff) => "off",
+            (Lang::Es, PickerOff) => "apagado",
+            (Lang::En, ButtonInstall) => "Install",
+            (Lang::Es, ButtonInstall) => "Instalar",
+            (Lang::En, ButtonUpdate) => "Update",
+            (Lang::Es, ButtonUpdate) => "Actualizar",
+            (Lang::En, ButtonSave) => "Save",
+            (Lang::Es, ButtonSave) => "Guardar",
+            (Lang::En, ButtonCancel) => "Cancel",
+            (Lang::Es, ButtonCancel) => "Cancelar",
+            (Lang::En, UninstallConfirm) => "Remove Devices Status Widget and its settings?",
+            (Lang::Es, UninstallConfirm) => "¿Quitar Devices Status Widget y su configuración?",
+            (Lang::En, InstallError) => "Could not install:",
+            (Lang::Es, InstallError) => "No se pudo instalar:",
+            (Lang::En, InstallWarning) => "Installed, but some steps failed:",
+            (Lang::Es, InstallWarning) => "Instalado, pero algunos pasos fallaron:",
+            (Lang::En, UninstallError) => "Could not remove everything:",
+            (Lang::Es, UninstallError) => "No se pudo quitar todo:",
+            (Lang::En, StopWidgetFailed) => "The running widget could not be closed.",
+            (Lang::Es, StopWidgetFailed) => "No se pudo cerrar el widget que está en marcha.",
+            (Lang::En, AppsEntry) => "Entry in Settings \u{2192} Apps",
+            (Lang::Es, AppsEntry) => "Entrada en Configuración \u{2192} Aplicaciones",
+            (Lang::En, StartMenuShortcut) => "Start menu shortcut",
+            (Lang::Es, StartMenuShortcut) => "Acceso directo del menú Inicio",
+            (Lang::En, StartWidgetStep) => "Starting the widget",
+            (Lang::Es, StartWidgetStep) => "Arranque del widget",
+        }
+    }
+
+    /// Warning shown when the installed version is newer than the running one.
+    pub fn newer_installed(lang: Lang, installed: &str) -> String {
+        match lang {
+            Lang::En => format!(
+                "A newer version, {installed}, is installed. Continuing replaces it with this one."
+            ),
+            Lang::Es => format!(
+                "Hay instalada una versión más nueva, la {installed}. Si continúas, se sustituirá por esta."
+            ),
         }
     }
 
@@ -272,5 +364,52 @@ mod tests {
         assert_eq!(read_ago(Lang::Es, 5), "Leído hace 5 s");
         assert_eq!(percent_line(Lang::En, 80, true), "80 % · charging");
         assert_eq!(percent_line(Lang::Es, 80, false), "80 % · sin cargar");
+    }
+
+    #[test]
+    fn new_texts_exist_in_both_languages() {
+        use Text::*;
+        let all = [
+            MenuChooseDevices,
+            MenuUninstall,
+            PickerTitleSetup,
+            PickerTitleChoose,
+            PickerHeading,
+            PickerHint,
+            PickerEmpty,
+            PickerColumnDevice,
+            PickerColumnBattery,
+            PickerOff,
+            ButtonInstall,
+            ButtonUpdate,
+            ButtonSave,
+            ButtonCancel,
+            UninstallConfirm,
+            InstallError,
+            InstallWarning,
+            UninstallError,
+            StopWidgetFailed,
+            AppsEntry,
+            StartMenuShortcut,
+            StartWidgetStep,
+        ];
+        for t in all {
+            let en = tr(Lang::En, t);
+            let es = tr(Lang::Es, t);
+            assert!(!en.is_empty() && !es.is_empty(), "{t:?} empty");
+            assert_ne!(en, es, "{t:?} same in both languages");
+        }
+    }
+
+    #[test]
+    fn newer_installed_formats_version() {
+        assert_eq!(
+            newer_installed(Lang::En, "0.4.0"),
+            "A newer version, 0.4.0, is installed. Continuing replaces it with this one."
+        );
+        assert_eq!(
+            newer_installed(Lang::Es, "0.4.0"),
+            "Hay instalada una versión más nueva, la 0.4.0. Si continúas, se sustituirá por esta."
+        );
     }
 }
