@@ -65,10 +65,11 @@ pub struct PickerOutcome {
     pub changed: bool,
 }
 
-/// `74 %` or the localized "off".
-fn status_text(lang: Lang, percent: Option<u8>) -> String {
+/// `74 %`, the localized "charging" (charging with no level) or the localized "off".
+fn status_text(lang: Lang, percent: Option<u8>, charging: bool) -> String {
     match percent {
         Some(p) => format!("{p} %"),
+        None if charging => tr(lang, Text::PickerCharging).to_string(),
         None => tr(lang, Text::PickerOff).to_string(),
     }
 }
@@ -444,7 +445,7 @@ unsafe fn refresh_list(state: &State) {
     let count = SendMessageW(list, LVM_GETITEMCOUNT, None, None).0 as usize;
     for (i, row) in rows.iter().enumerate() {
         let mut name = wide(&row.name);
-        let mut status = wide(&status_text(state.lang, row.percent));
+        let mut status = wide(&status_text(state.lang, row.percent, row.charging));
         if i >= count {
             let image = if row.checked { 2u32 } else { 1u32 };
             let item = LVITEMW {
@@ -602,8 +603,10 @@ mod tests {
 
     #[test]
     fn status_text_shows_percent_or_off() {
-        assert_eq!(status_text(Lang::En, Some(74)), "74 %");
-        assert_eq!(status_text(Lang::Es, None), tr(Lang::Es, Text::PickerOff));
+        assert_eq!(status_text(Lang::En, Some(74), false), "74 %");
+        assert_eq!(status_text(Lang::Es, None, false), tr(Lang::Es, Text::PickerOff));
+        assert_eq!(status_text(Lang::En, None, true), "charging");
+        assert_eq!(status_text(Lang::Es, None, true), tr(Lang::Es, Text::PickerCharging));
     }
 
     #[test]
@@ -657,6 +660,7 @@ mod tests {
     fn reading(id: &str, percent: u8) -> Reading {
         let mut r = Reading::off(id, id.to_uppercase(), dsw_core::Kind::Other);
         r.percent = Some(percent);
+        r.connected = true;
         r
     }
 

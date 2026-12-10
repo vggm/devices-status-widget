@@ -1,7 +1,7 @@
 //! Drawing of the strip with Direct2D (DC render target over a premultiplied 32-bit DIB)
 //! and DirectWrite.
 use crate::layout::{
-    battery_icon_def, icon_def, text_of, IconDef, Layout, Prim, TextMeasure,
+    battery_icon_def, charging_without_level, icon_def, text_of, IconDef, Layout, Prim, TextMeasure,
     BOLT_POINTS, CAP_H, ICON, INNER_GAP, PAD_L, PAD_V, PLACEHOLDER_W, STRIPE_BAND,
 };
 use crate::palette::{Palette, Rgba};
@@ -454,12 +454,19 @@ impl Renderer {
             let cy = (d.1 + d.3) / 2.0 / s;
             // icon (1.5 logical px stroke: proportional to the scale)
             rt.SetTransform(&ctx.translated(x + PAD_L, cy - ICON / 2.0));
-            let icol = if t == Tier::Off { pal.off } else { pal.icon };
+            // Charging with no level is "on": normal icon colour, the bolt where the number goes.
+            let no_level = charging_without_level(r);
+            let icol = if t == Tier::Off && !no_level { pal.off } else { pal.icon };
             self.stroke_geoms(ctx, self.icon_for(r.kind), icol, 1.5);
             rt.SetTransform(&ctx.base);
 
-            // number
             let tx = x + PAD_L + ICON + INNER_GAP;
+            if no_level {
+                self.paint_bolt(ctx, tx, cy)?;
+                return Ok(());
+            }
+
+            // number
             let text = text_of(r);
             let num_col = match t {
                 Tier::Off => pal.off,
@@ -757,7 +764,7 @@ fn build_icon(d2d: &ID2D1Factory, def: &IconDef) -> windows::core::Result<Vec<ID
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::layout;
+    use crate::layout::{layout, BOLT_W, PAD_R};
     use crate::palette::palette_for;
     use dsw_core::Reading;
     use std::time::SystemTime;
@@ -904,8 +911,12 @@ mod tests {
     #[test]
     fn charging_capsule() {
         let r = Renderer::new().expect("renderer");
-        let readings = vec![rd("p", Kind::Gamepad, Some(60), true), rd("c", Kind::Headset, Some(12), true)];
-        let l = layout(&readings, &ids(&["p", "c"]), &r);
+        let mut no_level = rd("h", Kind::Headset, None, true);
+        no_level.connected = true;
+        let readings = vec![rd("p", Kind::Gamepad, Some(60), true), rd("c", Kind::Headset, Some(12), true), no_level];
+        let l = layout(&readings, &ids(&["p", "c", "h"]), &r);
+        // the charging-without-level capsule is as wide as icon + bolt, with no number or "%"
+        assert_eq!(l.capsules[2].w, PAD_L + ICON + INNER_GAP + BOLT_W + PAD_R);
         assert!(l.animate);
         for (scale, tag) in [(1.0, "1x"), (3.0, "3x")] {
             for light in [false, true] {

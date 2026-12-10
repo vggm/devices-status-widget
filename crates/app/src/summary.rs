@@ -2,13 +2,14 @@
 use dsw_core::Reading;
 use std::time::Duration;
 
-/// `id=NN⚡, id2=—` (or `(none)` when there are no readings).
+/// `id=NN⚡, id2=—, id3=⚡` (the last: charging with no level) (or `(none)` when there are no readings).
 pub fn summary(readings: &[Reading]) -> String {
     let parts: Vec<String> = readings
         .iter()
         .map(|r| {
             let p = match (r.connected, r.percent) {
                 (true, Some(p)) => p.to_string(),
+                (true, None) if r.charging => String::new(),
                 _ => "—".to_string(),
             };
             format!("{}={}{}", r.id, p, if r.charging { "⚡" } else { "" })
@@ -61,6 +62,9 @@ mod tests {
         let v = [r("a", Some(80), true, true), r("b", None, false, false), r("c", Some(5), false, true)];
         assert_eq!(summary(&v), "a=80⚡, b=—, c=5");
         assert_eq!(summary(&[r("d", Some(50), false, false)]), "d=—");
+        // connected and charging with no level: only the bolt
+        assert_eq!(summary(&[r("e", None, true, true)]), "e=⚡");
+
     }
 
     #[test]
