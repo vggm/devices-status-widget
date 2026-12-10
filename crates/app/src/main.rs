@@ -37,7 +37,7 @@ fn open_picker_in_running() -> i32 {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     // Nothing to talk to: the widget went away meanwhile; start it ourselves.
-    app::run()
+    app::run(true)
 }
 
 #[cfg(windows)]
@@ -47,8 +47,7 @@ fn main() {
     let exe = std::env::current_exe().unwrap_or_default();
     let code = match decide(&args, dsw_system::install::is_installed_exe_now(&exe), remote::is_running()) {
         Start::Uninstall { quiet } => setup::run_uninstall(quiet),
-        // Task 9 passes `register = !args.portable` here.
-        Start::Widget => app::run(),
+        Start::Widget => app::run(!args.portable),
         Start::Setup => setup::run_setup(),
         Start::OpenPickerInRunning => open_picker_in_running(),
     };
