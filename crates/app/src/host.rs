@@ -12,14 +12,14 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::{
-    TOOLTIPS_CLASSW, TTF_ABSOLUTE, TTF_TRACK, TTM_ADDTOOLW, TTM_GETBUBBLESIZE, TTM_SETMAXTIPWIDTH,
+    TOOLTIPS_CLASSW, TTF_ABSOLUTE, TTF_TRACK, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH,
     TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuRadioItem, HMENU, MF_BYPOSITION, MF_POPUP, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
-    GetMessageW, KillTimer, PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, SetTimer,
+    GetMessageW, GetWindowRect, KillTimer, PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, SetTimer,
     ShowWindow, TrackPopupMenu, TranslateMessage, MA_NOACTIVATE, MF_CHECKED, MF_DISABLED, MF_GRAYED,
     MF_SEPARATOR, MF_STRING, MSG, SW_HIDE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, WM_APP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL, WM_RBUTTONUP,
@@ -367,6 +367,8 @@ pub struct Tooltip {
     hwnd: HWND,
     owner: HWND,
     active: bool,
+    /// Size of the bubble the last time it was shown (0x0 until then).
+    size: (i32, i32),
 }
 
 const TIP_ID: usize = 1;
@@ -390,7 +392,7 @@ impl Tooltip {
                 None,
             )
             .ok()?;
-            let mut tip = Tooltip { hwnd, owner, active: false };
+            let mut tip = Tooltip { hwnd, owner, active: false, size: (0, 0) };
             let mut ti = tip.info(PWSTR::null());
             SendMessageW(hwnd, TTM_ADDTOOLW, Some(WPARAM(0)), Some(LPARAM(&mut ti as *mut _ as isize)));
             SendMessageW(hwnd, TTM_SETMAXTIPWIDTH, Some(WPARAM(0)), Some(LPARAM(600)));
@@ -420,22 +422,41 @@ impl Tooltip {
         unsafe {
             let mut ti = self.info(PWSTR(buf.as_mut_ptr()));
             SendMessageW(self.hwnd, TTM_UPDATETIPTEXTW, Some(WPARAM(0)), Some(LPARAM(&mut ti as *mut _ as isize)));
-            // Real size (after updating the text) to place it inside the monitor.
-            let sz = SendMessageW(self.hwnd, TTM_GETBUBBLESIZE, Some(WPARAM(0)), Some(LPARAM(&mut ti as *mut _ as isize))).0;
-            let (w, h) = (loword_i(sz), hiword_i(sz));
-            let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let (px, py) = if GetMonitorInfoW(mon, &mut mi).as_bool() {
-                let r = mi.rcMonitor;
-                crate::tooltip::tip_position((x, y), (w, h), (r.left, r.top, r.right, r.bottom))
-            } else {
-                (x, y)
-            };
-            let pos = ((py as u16 as u32) << 16 | (px as u16 as u32)) as isize;
-            SendMessageW(self.hwnd, TTM_TRACKPOSITION, Some(WPARAM(0)), Some(LPARAM(pos)));
+            // The control only lays the bubble out when it is activated (before that,
+            // TTM_GETBUBBLESIZE answers with the size of an empty one): activate it where the
+            // last known size puts it, then measure the window and move it to its real place.
+            // Placed with the wrong size it ends up under the cursor and steals the mouse from the
+            // strip, which hides it, gets the mouse back and shows it again: endless flicker.
+            self.track_to(x, y);
             SendMessageW(self.hwnd, TTM_TRACKACTIVATE, Some(WPARAM(1)), Some(LPARAM(&mut ti as *mut _ as isize)));
+            let mut r = RECT::default();
+            if GetWindowRect(self.hwnd, &mut r).is_ok() {
+                let size = (r.right - r.left, r.bottom - r.top);
+                if size != self.size {
+                    self.size = size;
+                    self.track_to(x, y);
+                }
+            }
         }
         self.active = true;
+    }
+
+    /// Moves the bubble to where `tip_position` puts it for a cursor at screen `(x, y)`, given
+    /// the last measured size.
+    ///
+    /// # Safety
+    /// `self.hwnd` must be the live tooltip control.
+    unsafe fn track_to(&self, x: i32, y: i32) {
+        let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (px, py) = if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let r = mi.rcMonitor;
+            crate::tooltip::tip_position((x, y), self.size, (r.left, r.top, r.right, r.bottom))
+        } else {
+            (x, y)
+        };
+        let pos = ((py as u16 as u32) << 16 | (px as u16 as u32)) as isize;
+        SendMessageW(self.hwnd, TTM_TRACKPOSITION, Some(WPARAM(0)), Some(LPARAM(pos)));
     }
 
     /// Changes the text of the visible tooltip without moving it.
@@ -570,6 +591,39 @@ mod tests {
         assert_eq!(slow.take(), Some(5));
         assert_eq!(fast.take(), Some(6));
         assert!(slow.wait_idle(Duration::from_secs(1)));
+        destroy_window(hwnd);
+    }
+
+    /// The tooltip must never sit under the cursor: there it takes the mouse away from the strip
+    /// (WM_MOUSELEAVE), gets hidden, the strip gets the mouse back and shows it again, forever.
+    #[test]
+    fn tooltip_is_placed_clear_of_the_cursor() {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        let hwnd = message_window();
+        let mut tip = Tooltip::new(hwnd).expect("tooltip");
+        // SAFETY: no pointers.
+        let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let rect_of = |tip: &Tooltip| {
+            let mut r = RECT::default();
+            // SAFETY: pointer to a local struct.
+            unsafe { GetWindowRect(tip.hwnd, &mut r) }.expect("tooltip rect");
+            r
+        };
+        // Taskbar at the bottom (cursor in the lower half), then at the top. Shown twice each:
+        // the first time the control has never been measured.
+        for (cx, cy) in [(sw / 2, sh - 20), (sw / 2, sh - 20), (sw / 2, 20), (sw / 2, 20)] {
+            tip.show("Mouse\n80 % · not charging\nRead 3 s ago", cx, cy);
+            let r = rect_of(&tip);
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            assert!(w > 40 && h > 30, "three lines of text: {w}x{h}");
+            let above = r.bottom <= cy;
+            let below = r.top > cy;
+            assert_eq!(above, cy > sh / 2, "cursor ({cx},{cy}), tooltip {r:?}");
+            assert!(above || below, "the tooltip covers the cursor ({cx},{cy}): {r:?}");
+            assert!((r.left + w / 2 - cx).abs() <= 1, "centred on the cursor ({cx},{cy}): {r:?}");
+            tip.hide();
+        }
+        drop(tip);
         destroy_window(hwnd);
     }
 
